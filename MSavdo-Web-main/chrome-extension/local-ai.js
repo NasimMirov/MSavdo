@@ -111,6 +111,18 @@
     return result.embeddings;
   }
 
+  async function rerankWithLocalModel(prompt) {
+    if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) throw new Error("Локальный AI service worker недоступен");
+    const result = await new Promise((resolve, reject) => {
+      chrome.runtime.sendMessage({ action: "rerankLocalCategory", prompt }, (response) => {
+        if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+        if (!response?.success) return reject(new Error(response?.error || "Локальный reranker недоступен"));
+        resolve(response);
+      });
+    });
+    return JSON.parse(result.response);
+  }
+
   async function classifyWithEmbeddings(input) {
     const categories = Array.isArray(window.MSAVDO_SOMON_CATALOG) ? window.MSAVDO_SOMON_CATALOG : [];
     if (!categories.length) return null;
@@ -137,15 +149,20 @@
       .sort((a, b) => b.score - a.score);
     const best = ranked[0], second = ranked[1];
     if (!best) return null;
-    const confidence = Math.max(0, Math.min(0.99, 0.5 + (best.score - (second?.score || 0)) * 4));
-    return {
-      status: confidence >= 0.68 ? "classified" : "ambiguous",
-      confidence: Number(confidence.toFixed(4)),
-      path: confidence >= 0.68 ? best.row.path : undefined,
-      rubric_id: confidence >= 0.68 ? best.row.rubric_id : undefined,
-      reason: "local_embedding_catalog",
-      candidates: ranked.slice(0, 3).map((item) => ({ ...item.row, score: Number(item.score.toFixed(4)) })),
-    };
+    const candidates = ranked.slice(0, 12).map((item, index) => ({ index, path: item.row.path, rubric_id: item.row.rubric_id, score: Number(item.score.toFixed(4)) }));
+    const prompt = `Ты классификатор официальных категорий Somon. Твоя задача — определить ПРЕДМЕТ товара, а не повторить категорию источника. Сначала мысленно назови предмет товара одним существительным. Затем выбери только один подходящий листовой путь из кандидатов. Если предмет не совпадает с кандидатом или есть сомнение, верни index null и confidence 0. Не выбирай по словам «электроника», «товар», «набор», по бренду или по категории источника. Инструменты, велосипеды, транспортные детали, золото и кухонные плиты — разные классы. Ответь строго одним JSON без markdown: {"index": число или null, "confidence": число от 0 до 1, "reason": "коротко"}.\nТОВАР И ФАКТЫ:\n${text.slice(0, 12000)}\nКАНДИДАТЫ (выбирай только по индексу):\n${candidates.map((item) => `${item.index}: ${item.path}`).join("\n")}`;
+    try {
+      const decision = await rerankWithLocalModel(prompt);
+      const chosenIndex = Number.isInteger(Number(decision?.index)) ? Number(decision.index) : -1;
+      const chosen = candidates.find((item) => item.index === chosenIndex);
+      const confidence = Number(decision?.confidence);
+      if (chosen && Number.isFinite(confidence) && confidence >= 0.82) {
+        return { status: "classified", confidence: Number(Math.min(confidence, 0.99).toFixed(4)), path: chosen.path, rubric_id: chosen.rubric_id, reason: "local_embedding_reranker", candidates };
+      }
+      return { status: "ambiguous", confidence: Number((Number.isFinite(confidence) ? confidence : 0).toFixed(4)), reason: "local_reranker_uncertain", candidates };
+    } catch {
+      return { status: "ambiguous", confidence: 0, reason: "local_reranker_unavailable", candidates };
+    }
   }
 
   function classify(input) {

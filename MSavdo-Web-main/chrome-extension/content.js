@@ -872,7 +872,7 @@
     const embeddingCategory = await (window.MsavdoLocalAI?.classifyWithEmbeddings
       ? window.MsavdoLocalAI.classifyWithEmbeddings(categoryInput)
       : Promise.resolve(null)).catch(() => null);
-    const selectedCategory = embeddingCategory?.status === "classified" ? embeddingCategory : localCategory;
+    const selectedCategory = embeddingCategory || localCategory;
     if (selectedCategory?.status === "classified") {
       structuredData.local_category_path = selectedCategory.path;
       structuredData.local_rubric_id = selectedCategory.rubric_id;
@@ -881,10 +881,10 @@
       structuredData.local_category_candidates = Array.isArray(selectedCategory.candidates)
         ? selectedCategory.candidates.slice(0, 3)
         : [];
-    } else if (embeddingCategory?.status === "ambiguous") {
-      structuredData.local_category_confidence = embeddingCategory.confidence;
-      structuredData.local_category_reason = embeddingCategory.reason;
-      structuredData.local_category_candidates = embeddingCategory.candidates.slice(0, 3);
+    } else if (selectedCategory?.status === "ambiguous") {
+      structuredData.local_category_confidence = selectedCategory.confidence;
+      structuredData.local_category_reason = selectedCategory.reason;
+      structuredData.local_category_candidates = selectedCategory.candidates.slice(0, 3);
     }
     structuredData.images = Array.from(new Set([
       ...structuredData.images,

@@ -78,6 +78,33 @@ test("local title ranking rejects a seller and keeps the original 1688 product s
   assert.equal(result, "Электропневматический пистолет Geely Xingyue Xingrui, внешний сетевой адаптер");
 });
 
+test("local category ranking refuses a weak item instead of guessing", async () => {
+  const window = {
+    MSAVDO_SOMON_CATALOG: [
+      { rubric_id: 3061, path: "Электроника и бытовая техника / Техника для дома и кухни / Плиты / печи" },
+      { rubric_id: 1286, path: "Транспорт / Запчасти и принадлежности / Аксессуары для авто" },
+    ],
+  };
+  const chrome = {
+    runtime: {
+      sendMessage(_message, callback) {
+        const embeddings = _message.texts.length === 2
+          ? [[1, 0], [1, 0]]
+          : [[1, 0]];
+        if (_message.action === "rerankLocalCategory") {
+          callback({ success: true, response: JSON.stringify({ index: 0, confidence: 0.1, reason: "слабое совпадение" }) });
+          return;
+        }
+        callback({ success: true, embeddings });
+      },
+      lastError: null,
+    },
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "local-ai.js"), "utf8"), { window, chrome, URL, Date, fetch: async () => ({ ok: false }) });
+  const result = await window.MsavdoLocalAI.classifyWithEmbeddings({ title: "49 куб. см", description: "", specifications: [] });
+  assert.equal(result.status, "ambiguous");
+});
+
 test("local category ranking overrides a contradictory kitchen source category", () => {
   const window = {
     MSAVDO_SOMON_CATALOG: [

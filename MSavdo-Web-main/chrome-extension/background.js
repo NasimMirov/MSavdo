@@ -312,6 +312,27 @@ async function embedLocalText(texts) {
   return data.embeddings;
 }
 
+async function rerankLocalCategory(input) {
+  if (!input || typeof input.prompt !== "string" || input.prompt.length > 30000) throw new Error("Некорректный запрос reranker.");
+  const response = await fetch("http://127.0.0.1:11434/api/generate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: "gemma4:e4b",
+      prompt: input.prompt,
+      stream: false,
+      think: false,
+      format: "json",
+      options: { temperature: 0, num_predict: 120 },
+    }),
+    signal: AbortSignal.timeout(60000),
+  });
+  if (!response.ok) throw new Error(`Ollama reranker HTTP ${response.status}`);
+  const data = await response.json();
+  if (typeof data.response !== "string") throw new Error("Ollama reranker вернул пустой ответ.");
+  return { response: data.response };
+}
+
 async function handlePing(targetUrl) {
   const base = targetUrl ? normalizeServerBase(targetUrl) : await getServerUrl();
   try {
@@ -330,14 +351,15 @@ async function handlePing(targetUrl) {
 }
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-  if (request.action === "embedLocalText") {
+  if (["embedLocalText", "rerankLocalCategory"].includes(request.action)) {
     if (!sender.tab && !isPopup(sender)) {
       sendResponse({ success: false, error: "Локальный классификатор вызван из недоверенного контекста." });
       return false;
     }
-    embedLocalText(request.texts)
-      .then((embeddings) => sendResponse({ success: true, embeddings }))
-      .catch((error) => sendResponse({ success: false, error: error.message }));
+    const operation = request.action === "embedLocalText"
+      ? embedLocalText(request.texts).then((embeddings) => ({ success: true, embeddings }))
+      : rerankLocalCategory(request).then((result) => ({ success: true, ...result }));
+    operation.then(sendResponse).catch((error) => sendResponse({ success: false, error: error.message }));
     return true;
   }
   if (["pairImportKey", "getImportSetup", "getImportStatus"].includes(request.action)) {

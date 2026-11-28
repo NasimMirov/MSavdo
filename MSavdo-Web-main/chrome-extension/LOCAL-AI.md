@@ -1,6 +1,6 @@
 # Локальный классификатор категорий
 
-Расширение использует Ollama и модель `nomic-embed-text` для смыслового сравнения товара со всеми официальными категориями Somon.
+Расширение использует Ollama: модель `nomic-embed-text` для поиска кандидатов и `gemma4:e4b` для строгого выбора категории среди кандидатов.
 
 ## Первый запуск на Windows
 
@@ -9,6 +9,7 @@
 
 ```powershell
 ollama pull nomic-embed-text
+ollama pull gemma4:e4b
 ollama serve
 ```
 

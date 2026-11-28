@@ -5450,7 +5450,7 @@ app.post('/api/add-product', (req, res, next) => {
       ? structured_data.local_category_candidates
       : [];
     const trustedLocalCategory = localCategoryPath
-      && localCategoryConfidence >= (localCategoryReason === 'local_embedding_catalog' ? 0.68 : 0.78)
+      && localCategoryConfidence >= (localCategoryReason === 'local_embedding_reranker' ? 0.82 : 0.78)
       && STRICT_ALLOWED_CATEGORIES.includes(localCategoryPath)
       ? somonCategoryByPath.get(localCategoryPath)
       : undefined;
@@ -5484,7 +5484,7 @@ app.post('/api/add-product', (req, res, next) => {
           let officialCategory = factualCategory
             ? somonCategoryByPath.get(factualCategory)
             : trustedLocalCategory;
-          if (!officialCategory && localCategoryReason === 'local_embedding_catalog') {
+          if (!officialCategory && (localCategoryReason === 'local_embedding_catalog' || localCategoryReason === 'local_reranker_uncertain' || localCategoryReason === 'local_reranker_unavailable')) {
             const candidates = localCategoryCandidates
               .filter((item: any) => item && typeof item.path === 'string' && Number.isFinite(Number(item.score)))
               .slice(0, 3);
