@@ -42,7 +42,9 @@ test("extracts product title and SKU images when page heading is the seller's fa
     location: { href: document.baseURI },
     getComputedStyle: () => ({}),
   };
-  const chrome = { runtime: { onMessage: { addListener(fn) { listener = fn; } } } };
+  const chrome = { runtime: { onMessage: { addListener(fn) { listener = fn; } }, storage: { local: { get: async () => ({}), set: async () => {} }, onChanged: { addListener() {} } } } };
+  window.MSAVDO_SOMON_CATALOG = [];
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "local-ai.js"), "utf8"), { window, chrome, URL, Date });
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "content.js"), "utf8"), {
     document, window, chrome, URL, Element: class {}, performance: { getEntriesByType: () => [] },
   });
@@ -63,4 +65,14 @@ test("extracts product title and SKU images when page heading is the seller's fa
   assert.equal(response.payload.structured_data.variants[1].sku_id, "456");
   assert.ok(response.payload.raw_text.startsWith(`НАЗВАНИЕ ТОВАРА: ${title}`));
   assert.equal(response.payload.raw_text.includes(heading.innerText), false);
+});
+
+test("local title ranking rejects a seller and keeps the original 1688 product subject", () => {
+  const window = { MSAVDO_SOMON_CATALOG: [] };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "local-ai.js"), "utf8"), { window, URL, Date });
+  const result = window.MsavdoLocalAI.chooseTitle([
+    { value: "深圳市宝安区西乡金太星照明电器厂", source: "h1" },
+    { value: "Электропневматический пистолет Geely Xingyue Xingrui, внешний сетевой адаптер", source: "structured_subject" },
+  ]);
+  assert.equal(result, "Электропневматический пистолет Geely Xingyue Xingrui, внешний сетевой адаптер");
 });

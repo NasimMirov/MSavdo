@@ -5414,6 +5414,19 @@ app.post('/api/add-product', (req, res, next) => {
 
     console.log(`✓ Товар успешно создан: ID=${productId}, Артикул=${baseSku}, Вариантов=${createdVariants.length}, Характеристик=${specificationsToProcess.length}`);
 
+    const localCategoryPath = structured_data && typeof structured_data === 'object' && !Array.isArray(structured_data)
+      && typeof structured_data.local_category_path === 'string'
+      ? structured_data.local_category_path.trim()
+      : '';
+    const localCategoryConfidence = structured_data && typeof structured_data === 'object' && !Array.isArray(structured_data)
+      ? Number(structured_data.local_category_confidence)
+      : 0;
+    const trustedLocalCategory = localCategoryPath
+      && localCategoryConfidence >= 0.78
+      && STRICT_ALLOWED_CATEGORIES.includes(localCategoryPath)
+      ? somonCategoryByPath.get(localCategoryPath)
+      : undefined;
+
     let automaticAi: { status: string; message: string } | undefined;
     if (automatic_ai === true) {
       const originalTitle = finalTitle;
@@ -5434,7 +5447,9 @@ app.post('/api/add-product', (req, res, next) => {
           if (!current || current.status !== 'draft' || current.title !== originalTitle || current.description !== originalDescription) {
             throw new Error('Товар был изменён до обработки. Проверьте его в админке.');
           }
-          let officialCategory = sourceCategoryPath ? somonCategoryByPath.get(sourceCategoryPath) : undefined;
+          let officialCategory = sourceCategoryPath
+            ? somonCategoryByPath.get(sourceCategoryPath)
+            : trustedLocalCategory;
           if (!officialCategory) {
             const classifierResult = await runPythonCategoryClassifier({
               title: originalTitle,

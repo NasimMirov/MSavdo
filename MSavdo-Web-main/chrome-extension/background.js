@@ -162,6 +162,15 @@ async function handleImportProduct(payload, sender) {
       rubric_id: /^\d+$/.test(String(sourceStructuredData.rubric_id || "").trim())
         ? Number(sourceStructuredData.rubric_id)
         : null,
+      local_category_path: typeof sourceStructuredData.local_category_path === "string"
+        ? sourceStructuredData.local_category_path.slice(0, 500)
+        : "",
+      local_rubric_id: /^\d+$/.test(String(sourceStructuredData.local_rubric_id || "").trim())
+        ? Number(sourceStructuredData.local_rubric_id)
+        : null,
+      local_category_confidence: Number.isFinite(Number(sourceStructuredData.local_category_confidence))
+        ? Number(sourceStructuredData.local_category_confidence)
+        : 0,
       title_candidates: (Array.isArray(sourceStructuredData.title_candidates) ? sourceStructuredData.title_candidates : [])
         .filter((title) => typeof title === "string")
         .slice(0, 5)

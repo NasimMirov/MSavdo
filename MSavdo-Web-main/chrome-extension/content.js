@@ -395,20 +395,18 @@
   }
 
   function chooseBestTitle(candidates) {
-    const cleanCandidates = candidates
-      .map((candidate) => cleanStructuredText(candidate)
-        .replace(/\s*(?:[-|—–_])\s*[^|]*?(?:有限公司|责任公司|集团公司|商行|经营部|旗舰店|专营店|专卖店|官方店|阿里巴巴|1688|taobao|alibaba|pinduoduo).*$/i, "")
-        .replace(/\s+/g, " ")
-        .trim())
-      .filter((candidate) => candidate && candidate.length <= 250)
-      .filter((candidate) => !/^(?:1688|taobao|alibaba|pinduoduo)(?:\.com)?$/i.test(candidate));
-    const productCandidates = cleanCandidates.filter((candidate) =>
-      !/有限公司|责任公司|集团公司|商行|经营部|旗舰店|专营店|专卖店|官方店|欢迎光临|店铺首页|厂$|(?:^|\W)(?:ооо|ип|ао|оао|зао)(?:\W|$)|(?:^|\W)(?:co\.?,?\s*ltd|limited|company|trading\s+co\.?)(?:\W|$)/i.test(candidate)
-    );
-    const translatedTitle = productCandidates.find((candidate) => /[а-яё]{3}/i.test(candidate));
-    return translatedTitle || productCandidates.find((candidate) => /[\u3400-\u9fff]{2}/.test(candidate)) || productCandidates[0] || "";
+    const values = (Array.isArray(candidates) ? candidates : [])
+      .map((candidate) => typeof candidate === "object" && candidate !== null
+        ? candidate
+        : { value: candidate, source: "unknown" });
+    if (window.MsavdoLocalAI?.chooseTitle) {
+      const localTitle = window.MsavdoLocalAI.chooseTitle(values);
+      if (localTitle) return localTitle;
+    }
+    return values.map((candidate) => cleanStructuredText(candidate.value))
+      .find((candidate) => candidate && candidate.length <= 250
+        && !/有限公司|责任公司|集团公司|商行|经营部|旗舰店|专营店|专卖店|官方店|欢迎光临|店铺首页|厂$|(?:^|\W)(?:ооо|ип|ао|оао|зао)(?:\W|$)|(?:^|\W)(?:co\.?\s*ltd|limited|company|trading\s+co\.?)\b/i.test(candidate)) || "";
   }
-
   function collectVisibleOptions(headingPattern, labelMatcher) {
     const headings = Array.from(document.querySelectorAll("body *"))
       .filter((element) => element.children.length <= 2)
@@ -859,11 +857,22 @@
     structuredData.gtin ||= specificationValue(["gtin", "ean", "ean-?13", "barcode", "global trade item number", "штрихкод", "条形码", "条码"]);
     structuredData.mpn ||= specificationValue(["mpn", "manufacturer part number", "model number", "артикул производителя", "номер модели", "型号"]);
     structuredData.title = chooseBestTitle([
-      domData.title,
-      ...domData.title_candidates,
-      ...structuredData.title_candidates,
-      structuredData.title,
+      { value: structuredData.title, source: "structured_subject" },
+      ...structuredData.title_candidates.map((value) => ({ value, source: "structured_title" })),
+      { value: domData.title, source: "h1" },
+      ...domData.title_candidates.map((value, index) => ({ value, source: index === 1 ? "og_title" : "document_title" })),
     ]);
+    const localCategory = window.MsavdoLocalAI?.classify({
+      title: structuredData.title,
+      description: domData.description,
+      category_hint: structuredData.category_hint,
+      specifications: structuredData.specifications,
+    });
+    if (localCategory?.status === "classified") {
+      structuredData.local_category_path = localCategory.path;
+      structuredData.local_rubric_id = localCategory.rubric_id;
+      structuredData.local_category_confidence = localCategory.confidence;
+    }
     structuredData.images = Array.from(new Set([
       ...structuredData.images,
       ...collectImages(),
@@ -879,8 +888,10 @@
       ...structuredData.variants.map((item) =>
         `ВАРИАНТ SKU: ${item.color} | ${item.size} | цена ¥${item.price_cny || priceCny || "не указана"} | остаток ${item.stock}`
       ),
-      ...domData.title_candidates.map((candidate) => chooseBestTitle([candidate]))
-        .filter(Boolean).map((candidate) => `НАЗВАНИЕ НА СТРАНИЦЕ: ${candidate}`),
+      ...domData.title_candidates
+        .map((candidate) => chooseBestTitle([{ value: candidate, source: "document_title" }]))
+        .filter((candidate) => candidate && !window.MsavdoLocalAI?.isSellerName?.(candidate))
+        .map((candidate) => `НАЗВАНИЕ НА СТРАНИЦЕ: ${candidate}`),
     ].filter(Boolean).join("\n");
     const rawText = `${structuredDetails}\n\n${pageText}`.slice(0, MAX_TEXT_LENGTH);
 

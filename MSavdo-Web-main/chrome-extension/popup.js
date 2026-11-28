@@ -17,7 +17,7 @@ document.addEventListener("DOMContentLoaded", () => {
     try {
       return await chrome.tabs.sendMessage(tab.id, { action: "gatherProductData" });
     } catch (error) {
-      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] });
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["somon-catalog.js", "local-ai.js", "content.js"] });
       return await chrome.tabs.sendMessage(tab.id, { action: "gatherProductData" });
     }
   }

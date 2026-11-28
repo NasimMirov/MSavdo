@@ -36,7 +36,7 @@
         "*://alibaba.com/*",
         "*://*.translate.goog/*"
       ],
-      "js": ["content.js"],
+      "js": ["somon-catalog.js", "local-ai.js", "content.js"],
       "run_at": "document_end"
     }
   ]
