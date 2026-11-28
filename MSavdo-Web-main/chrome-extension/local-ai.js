@@ -7,6 +7,9 @@
     зарядка: ["зарядное", "питание", "адаптер"], charger: ["power", "adapter"],
     кабель: ["провод", "шнур", "cable"], автомобиль: ["авто", "машина", "автомобильный", "car", "vehicle", "汽车"],
     авто: ["автомобиль", "машина", "car", "vehicle", "汽车"], электромобиль: ["ev", "электромобиль", "新能源", "电动车"],
+    электродвигатель: ["двигатель", "мотор", "электромобиль", "电机", "电动车"],
+    двигатель: ["мотор", "электродвигатель", "транспорт", "двухколесный"],
+    мотор: ["двигатель", "электродвигатель", "автомобиль", "电机"],
     обувь: ["кроссовки", "ботинки", "туфли", "shoes", "鞋"], телефон: ["смартфон", "mobile", "телефон", "手机"],
     светильник: ["лампа", "фонарь", "освещение", "灯", "照明"], одежда: ["футболка", "куртка", "платье", "clothing", "服装"],
   };
@@ -91,7 +94,7 @@
     const specs = Array.isArray(input?.specifications) ? input.specifications : [];
     const text = [title, input?.description, input?.category_hint, ...specs.map((x) => `${x.name} ${x.value}`)].join(" ");
     const all = tokens(text), titleTokens = tokens(title), hintTokens = tokens(input?.category_hint);
-    const vehicle = /geely|xingyue|xingrui|авто|автомобил|машин|электромобил|vehicle|car|汽车|新能源|充电枪|车载/iu.test(text);
+    const vehicle = /geely|xingyue|xingrui|авто|автомобил|машин|электромобил|электродвигател|двигател|мотор|двухколесн|запчаст.{0,24}(авто|автомобил|электромобил)|vehicle|car|汽车|新能源|充电枪|车载|电机|电动车/iu.test(text);
     const scores = categories.map((row) => {
       const pathTokens = tokens(row.path), leafTokens = tokens(String(row.path).split(" / ").pop());
       let score = 0;

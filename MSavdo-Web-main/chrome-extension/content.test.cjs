@@ -76,3 +76,21 @@ test("local title ranking rejects a seller and keeps the original 1688 product s
   ]);
   assert.equal(result, "Электропневматический пистолет Geely Xingyue Xingrui, внешний сетевой адаптер");
 });
+
+test("local category ranking overrides a contradictory kitchen source category", () => {
+  const window = {
+    MSAVDO_SOMON_CATALOG: [
+      { rubric_id: 3061, path: "Электроника и бытовая техника / Техника для дома и кухни / Плиты / печи" },
+      { rubric_id: 1286, path: "Транспорт / Запчасти и принадлежности / Аксессуары для авто" },
+    ],
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "local-ai.js"), "utf8"), { window, URL, Date });
+  const result = window.MsavdoLocalAI.classify({
+    title: "Оригинальный электродвигатель SK8 мощностью 350 Вт, запчасти для электромобилей, двигатель для двухколесного транспортного средства",
+    description: "Номер сертификата 3C",
+    category_hint: "Электроника",
+    specifications: [],
+  });
+  assert.equal(result.status, "classified");
+  assert.equal(result.path, "Транспорт / Запчасти и принадлежности / Аксессуары для авто");
+});

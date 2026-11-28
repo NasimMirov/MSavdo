@@ -858,6 +858,11 @@ app.get('/api/import-categories', (_req, res) => {
 
 function determineSubcategoryRuleBased(productText: string): string {
   const lower = productText.toLowerCase();
+  // Vehicle parts and EV charging equipment must win over generic electronics
+  // and over an unrelated marketplace category supplied by the source page.
+  if (/(электродвигател|двигател.{0,24}(электромобил|двухколес|транспорт)|мотор.{0,24}(авто|автомобил|электромобил|транспорт)|запчаст.{0,24}(электромобил|авто|автомобил)|электромобил|двухколесн.{0,16}(транспорт|средств)|\bgeely\b|xingyue|xingrui|电机|电动车|汽车|车载|新能源|充电枪)/i.test(lower)) {
+    return 'Транспорт / Запчасти и принадлежности / Аксессуары для авто';
+  }
   if (/(电子元器件|电子元件|集成电路|芯片|电阻|电容|二极管|三极管|mosfet|晶体管|pcb板|电路板|开发板|传感器|arduino|esp32|stm32|raspberry\s*pi|микроконтрол|микросхем|резистор|конденсатор|диод|транзистор|печатн.{0,10}плат|электрон.{0,12}компонент|пайк|датчик|resistor|capacitor|inductor|diode|transistor|integrated circuit|microcontroller|development board|breadboard|soldering kit|\bsensor\b|\bconnector\b)/i.test(lower)) {
     if (/(arduino|esp32|stm32|raspberry\s*pi|микроконтрол|microcontroller|development board|开发板)/i.test(lower)) return 'Микроконтроллеры и отладочные платы';
     if (/(电阻|电容|резистор|конденсатор|катушк|индуктив|resistor|capacitor|inductor)/i.test(lower)) return 'Резисторы, конденсаторы и катушки';
@@ -1055,6 +1060,7 @@ function normalizeSubcategoryName(categoryName: string, productText: string = ''
   const text = `${categoryName} ${productText}`.toLocaleLowerCase('ru');
   const rules: Array<[RegExp, string]> = [
     [/диагностическ|автодиагност|\bobd\b|\bvas\d|\bodis\b|автосканер|сканер.{0,12}(авто|автомобил)|кодирован.{0,12}(авто|автомобил)|дилерск.{0,12}(авто|автомобил)/i, 'Транспорт / Автосервис и ремонт'],
+    [/электродвигател|двигател.{0,24}(электромобил|двухколес|транспорт)|мотор.{0,24}(авто|автомобил|электромобил|транспорт)|запчаст.{0,24}(электромобил|авто|автомобил)|электромобил|двухколесн.{0,16}(транспорт|средств)|\bgeely\b|xingyue|xingrui|电机|电动车|汽车|车载|新能源|充电枪/i, 'Транспорт / Запчасти и принадлежности / Аксессуары для авто'],
     [/видеорегистратор|автомобильн|автомобил|автоаксессуар|автотовар|коврик.{0,12}(авто|салон)|держател.{0,12}(авто|телефон)/i, 'Транспорт / Запчасти и принадлежности / Аксессуары для авто'],
     [/кроссов|туфл|сандал|обув|ботин|сапог/i, 'Одежда и личные вещи / Обувь / Мужская обувь'],
     [/худи|толстовк|свитер/i, 'Одежда и личные вещи / Мужская одежда / Кофты'],
@@ -5305,8 +5311,20 @@ app.post('/api/add-product', (req, res, next) => {
     finalTitle = cleanBannedWordsAndPhrases(finalTitle);
     finalDesc = cleanProductDescription(cleanBannedWordsAndPhrases(finalDesc));
 
-    // Привязываем категорию
-    finalCategory = sourceCategoryPath || resolveImportSubcategory(finalCategory, finalTitle, structuredMedia, aiCategoryTrusted);
+    // Facts from the product override a contradictory marketplace category.
+    // The source path remains a fallback when the product evidence is silent.
+    const factualImportCategory = resolveImportSubcategory(
+      '',
+      `${finalTitle} ${finalDesc}`.trim(),
+      { ...structuredMedia, specifications: specificationsToProcess },
+      false,
+    );
+    finalCategory = factualImportCategory || sourceCategoryPath || resolveImportSubcategory(
+      finalCategory,
+      finalTitle,
+      structuredMedia,
+      aiCategoryTrusted,
+    );
     if (requestedCategoryName && (typeof requestedCategoryName !== 'string' || !STRICT_ALLOWED_CATEGORIES.includes(requestedCategoryName))) {
       return res.status(400).json({ error: 'Укажите точное название существующей подкатегории.' });
     }

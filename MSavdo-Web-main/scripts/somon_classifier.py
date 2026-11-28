@@ -27,6 +27,10 @@ ALIASES = {
     "пылесос": {"уборка"},
     "лампа": {"освещение", "светильник"},
     "лампы": {"освещение", "светильник"},
+    "электродвигатель": {"двигатель", "мотор", "электромобиль", "автомобиль", "транспорт", "电机", "电动车"},
+    "двигатель": {"мотор", "электродвигатель", "транспорт", "двухколесный"},
+    "мотор": {"двигатель", "электродвигатель", "автомобиль", "电机"},
+    "электромобиль": {"автомобиль", "транспорт", "запчасти", "新能源", "电动车"},
 }
 
 
@@ -69,8 +73,37 @@ def classify(payload):
 
     text = source_text(payload)
     text_tokens = tokens(text)
+    vehicle_evidence = re.search(
+        r"электродвигател|двигател.{0,24}(электромобил|двухколес|транспорт)|"
+        r"мотор.{0,24}(авто|автомобил|электромобил|транспорт)|"
+        r"запчаст.{0,24}(электромобил|авто|автомобил)|электромобил|"
+        r"двухколесн.{0,16}(транспорт|средств)|geely|xingyue|xingrui|"
+        r"电机|电动车|汽车|车载|新能源|充电枪",
+        text,
+        re.IGNORECASE,
+    )
     if any(pattern.search(text) for pattern in FORBIDDEN):
         return {"status": "forbidden", "reason": "excluded_product_branch", "path": None, "rubric_id": None, "confidence": 0.0}
+
+    if vehicle_evidence:
+        vehicle_rows = [
+            row for row in rows
+            if re.search(r"транспорт|авто|автомоб|запчаст|汽车|车用|vehicle|car|交通", row["path"], re.IGNORECASE)
+        ]
+        preferred = [
+            row for row in vehicle_rows
+            if re.search(r"аксессуар.*авто|авто.*аксессуар", row["path"], re.IGNORECASE)
+        ]
+        if len(preferred) == 1:
+            row = preferred[0]
+            rubric_id = row.get("rubric_id")
+            if isinstance(rubric_id, int) and rubric_id > 0:
+                return {"status": "classified", "reason": "vehicle_fact_override", "path": row["path"], "rubric_id": rubric_id, "confidence": 0.99}
+        if len(vehicle_rows) == 1:
+            row = vehicle_rows[0]
+            rubric_id = row.get("rubric_id")
+            if isinstance(rubric_id, int) and rubric_id > 0:
+                return {"status": "classified", "reason": "vehicle_fact_override", "path": row["path"], "rubric_id": rubric_id, "confidence": 0.99}
 
     title_tokens = tokens(payload.get("title", ""))
     hint_tokens = tokens(payload.get("category_hint", ""))
@@ -86,6 +119,10 @@ def classify(payload):
         # A title hit is stronger than a generic description hit. Common root words
         # are removed above, so a match must describe both the product and the path.
         score = title_hits * 5.0 + hint_hits * 2.5 + all_hits * 0.8
+        if vehicle_evidence and re.search(r"транспорт|авто|автомоб|запчаст|汽车|车用|vehicle|car|交通", path, re.IGNORECASE):
+            score += 40.0
+        if vehicle_evidence and re.search(r"плиты|печи|кухн", path, re.IGNORECASE):
+            score -= 25.0
         leaf = tokens(path.split(" / ")[-1])
         if leaf and leaf.issubset(title_tokens):
             score += 4.0
