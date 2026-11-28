@@ -1061,6 +1061,8 @@ function normalizeSubcategoryName(categoryName: string, productText: string = ''
   const rules: Array<[RegExp, string]> = [
     [/диагностическ|автодиагност|\bobd\b|\bvas\d|\bodis\b|автосканер|сканер.{0,12}(авто|автомобил)|кодирован.{0,12}(авто|автомобил)|дилерск.{0,12}(авто|автомобил)/i, 'Транспорт / Автосервис и ремонт'],
     [/электродвигател|двигател.{0,24}(электромобил|двухколес|транспорт)|мотор.{0,24}(авто|автомобил|электромобил|транспорт)|запчаст.{0,24}(электромобил|авто|автомобил)|электромобил|двухколесн.{0,16}(транспорт|средств)|\bgeely\b|xingyue|xingrui|电机|电动车|汽车|车载|新能源|充电枪/i, 'Транспорт / Запчасти и принадлежности / Аксессуары для авто'],
+    [/электровелосипед|электрическ.{0,12}(велосипед|байк)|амортизационн.{0,16}вилк|модель.{0,16}(mulan|little eagle|little honey bean|junma)/i, 'Хобби, музыка и спорт / Велосипеды и принадлежности'],
+    [/набор.{0,20}(инструмент|электромонтаж)|инструмент.{0,20}(набор|ящик)|насадк.{0,20}(отвертк|шуруповерт)|бит.{0,20}(отвертк|шуруповерт)|отвертк.{0,20}(насадк|бит)/i, 'Строительство, сырье и ремонт / Ручной инструмент'],
     [/видеорегистратор|автомобильн|автомобил|автоаксессуар|автотовар|коврик.{0,12}(авто|салон)|держател.{0,12}(авто|телефон)/i, 'Транспорт / Запчасти и принадлежности / Аксессуары для авто'],
     [/кроссов|туфл|сандал|обув|ботин|сапог/i, 'Одежда и личные вещи / Обувь / Мужская обувь'],
     [/худи|толстовк|свитер/i, 'Одежда и личные вещи / Мужская одежда / Кофты'],
@@ -1166,15 +1168,15 @@ try {
   }
 
   const existingProducts = db.prepare(`
-    SELECT p.id, p.title, c.name AS category_name, parent.name AS parent_name
+    SELECT p.id, p.title, p.description, p.specifications
     FROM products p
-    LEFT JOIN categories c ON c.id = p.category_id
-    LEFT JOIN categories parent ON parent.id = c.parent_id
-  `).all() as Array<{ id: number; title: string; category_name: string | null; parent_name: string | null }>;
+    WHERE p.status = 'draft'
+  `).all() as Array<{ id: number; title: string | null; description: string | null; specifications: string | null }>;
   const updateProductCategory = db.prepare('UPDATE products SET category_id = ? WHERE id = ?');
   for (const product of existingProducts) {
-    const context = `${product.category_name || ''} ${product.parent_name || ''} ${product.title || ''}`;
-    const destination = normalizeSubcategoryName('', context);
+    const specificationText = product.specifications || '';
+    const factualText = `${product.title || ''} ${product.description || ''} ${specificationText}`.trim();
+    const destination = normalizeSubcategoryName('', factualText);
     if (!destination || !allowedCategoryNames.has(destination)) {
       updateProductCategory.run(null, product.id);
       continue;
