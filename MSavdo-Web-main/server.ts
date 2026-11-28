@@ -874,7 +874,13 @@ function determineSubcategoryRuleBased(productText: string): string {
   if (/(мотоцикл|мопед|скутер|питбайк|эндуро)/i.test(lower)) return 'Мотоциклы, скутеры и мопеды (бензиновые)';
   if (/(велосипед|самокат|ролик)/i.test(lower)) return 'Велосипеды, самокаты и ролики';
   if (/(диагностическ|автодиагност|\bobd\b|\bvas\d|\bodis\b|автосканер|сканер.{0,12}(авто|автомобил)|кодирован.{0,12}(авто|автомобил)|дилерск.{0,12}(авто|автомобил))/i.test(lower)) return 'Транспорт / Автосервис и ремонт';
-  if (/(авто|автомобил|видеорегистратор|автомобильн)/i.test(lower)) return 'Транспорт / Запчасти и принадлежности / Аксессуары для авто';
+  // Vehicle charging guns/adapters often contain generic words such as
+  // "адаптер", "питание" or "электроника". Vehicle evidence must win over
+  // the generic home-appliance rules below and over a source category hint.
+  if (/(авто|автомобил|электромобил|зарядн.{0,16}(авто|автомобил|электромобил)|адаптер.{0,16}(авто|автомобил)|пистолет.{0,16}(заряд|электро)|\bgeely\b|xingyue|xingrui)/i.test(lower)) {
+    return 'Транспорт / Запчасти и принадлежности / Аксессуары для авто';
+  }
+  if (/(видеорегистратор|автомобильн)/i.test(lower)) return 'Транспорт / Запчасти и принадлежности / Аксессуары для авто';
   if (/(трицикл|грузовой транспорт|коммерческий транспорт)/i.test(lower)) return 'Трициклы и коммерческий транспорт';
   if (/(радиоуправ|rc\b|дрон|квадрокоптер|конструктор|lego|лего|развивающ|пазл|настольн.{0,8}игр|игрушк|кукл|машинк)/i.test(lower)) return 'Игрушки и игры';
   if (/(кошка|собак|зоотовар|для животных|кормушк.{0,8}(птиц|рыб))/i.test(lower)) return 'Зоотовары';
@@ -1078,6 +1084,12 @@ function resolveImportSubcategory(
   trustModelCategory = false,
 ): string {
   const validModelCategory = normalizeSubcategoryName(modelCategory, productTitle);
+  const specificationText = (context?.specifications || [])
+    .map((item) => `${item.name} ${item.value}`)
+    .join(' ');
+  const factualText = `${productTitle} ${context?.title || ''} ${specificationText}`;
+  const factualCategory = normalizeSubcategoryName('', factualText);
+  if (factualCategory) return factualCategory;
   if (trustModelCategory && validModelCategory) return validModelCategory;
 
   const titleCategory = normalizeSubcategoryName('', `${productTitle} ${context?.title || ''}`);
@@ -1098,9 +1110,6 @@ function resolveImportSubcategory(
     return hintedCategory;
   }
 
-  const specificationText = (context?.specifications || [])
-    .map((item) => `${item.name} ${item.value}`)
-    .join(' ');
   const specificationCategory = normalizeSubcategoryName('', specificationText);
   if (specificationCategory) return specificationCategory;
 
