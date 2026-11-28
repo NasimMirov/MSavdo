@@ -2181,8 +2181,9 @@ ${textSnippet}
   }
 }
 
-// Привязка только к одной из фиксированных подкатегорий
-function resolveCategoryId(categoryName: string): number {
+// Automatic imports may remain uncategorized until a human confirms the rubric.
+function resolveCategoryId(categoryName: string): number | null {
+  if (!String(categoryName || '').trim()) return null;
   return getFixedSubcategoryId(categoryName);
 }
 
@@ -5337,12 +5338,15 @@ app.post('/api/add-product', (req, res, next) => {
       { ...structuredMedia, specifications: specificationsToProcess },
       false,
     );
-    finalCategory = trustedLocalCategory?.path || factualImportCategory || sourceCategoryPath || resolveImportSubcategory(
+    // Never persist the marketplace category as an automatic fallback: 1688 categories
+    // are frequently wrong and were the source of stove/UPS misclassification.
+    finalCategory = factualImportCategory || trustedLocalCategory?.path || normalizeSubcategoryName(
       finalCategory,
       finalTitle,
-      structuredMedia,
-      aiCategoryTrusted,
     );
+    if (!factualImportCategory && !trustedLocalCategory) {
+      finalCategory = '';
+    }
     if (requestedCategoryName && (typeof requestedCategoryName !== 'string' || !STRICT_ALLOWED_CATEGORIES.includes(requestedCategoryName))) {
       return res.status(400).json({ error: 'Укажите точное название существующей подкатегории.' });
     }
@@ -5490,26 +5494,7 @@ app.post('/api/add-product', (req, res, next) => {
               .slice(0, 3);
             throw new Error(`Embedding-классификатор не подтвердил категорию (${localCategoryConfidence.toFixed(3)}). Кандидаты: ${candidates.map((item: any) => `${item.path}: ${Number(item.score).toFixed(3)}`).join(' | ') || 'нет кандидатов'}`);
           }
-          if (!officialCategory && !factualCategory) {
-            const classifierResult = await runPythonCategoryClassifier({
-              title: originalTitle,
-              description: originalDescription.slice(0, 4000),
-              category_hint: structuredMedia.categoryHint,
-              specifications: specificationsToProcess.slice(0, 100),
-            });
-            if (classifierResult.status !== 'classified' || !classifierResult.path || !Number.isSafeInteger(classifierResult.rubric_id)) {
-              throw new Error(`Python classifier: ${classifierResult.reason || classifierResult.status}`);
-            }
-            const classifierRubricId = classifierResult.rubric_id;
-            if (typeof classifierRubricId !== 'number' || !Number.isSafeInteger(classifierRubricId)) {
-              throw new Error('Python classifier returned an invalid rubric ID.');
-            }
-            officialCategory = somonCategoryById.get(classifierRubricId);
-            if (!officialCategory || officialCategory.path !== classifierResult.path) {
-              throw new Error('Python classifier returned an inconsistent official category.');
-            }
-          }
-          if (!officialCategory) throw new Error('Official category was not resolved.');
+          if (!officialCategory) throw new Error('Надёжная категория не подтверждена. Черновик оставлен без автоматической категории.');
           const categoryUpdate = db.prepare(`
             UPDATE products SET category_id = ?
             WHERE id = ? AND status = 'draft' AND title = ? AND description = ? AND category_id = ?
