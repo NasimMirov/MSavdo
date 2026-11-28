@@ -792,7 +792,7 @@
     return result;
   }
 
-  function gatherProductData() {
+  async function gatherProductData() {
     const pageText = getPageText();
     const domData = extractDomProductData();
     const extracted = extractStructuredProductData();
@@ -862,16 +862,29 @@
       { value: domData.title, source: "h1" },
       ...domData.title_candidates.map((value, index) => ({ value, source: index === 1 ? "og_title" : "document_title" })),
     ]);
-    const localCategory = window.MsavdoLocalAI?.classify({
+    const categoryInput = {
       title: structuredData.title,
       description: domData.description,
       category_hint: structuredData.category_hint,
       specifications: structuredData.specifications,
-    });
-    if (localCategory?.status === "classified") {
-      structuredData.local_category_path = localCategory.path;
-      structuredData.local_rubric_id = localCategory.rubric_id;
-      structuredData.local_category_confidence = localCategory.confidence;
+    };
+    const localCategory = window.MsavdoLocalAI?.classify(categoryInput);
+    const embeddingCategory = await (window.MsavdoLocalAI?.classifyWithEmbeddings
+      ? window.MsavdoLocalAI.classifyWithEmbeddings(categoryInput)
+      : Promise.resolve(null)).catch(() => null);
+    const selectedCategory = embeddingCategory?.status === "classified" ? embeddingCategory : localCategory;
+    if (selectedCategory?.status === "classified") {
+      structuredData.local_category_path = selectedCategory.path;
+      structuredData.local_rubric_id = selectedCategory.rubric_id;
+      structuredData.local_category_confidence = selectedCategory.confidence;
+      structuredData.local_category_reason = selectedCategory.reason || "local_classifier";
+      structuredData.local_category_candidates = Array.isArray(selectedCategory.candidates)
+        ? selectedCategory.candidates.slice(0, 3)
+        : [];
+    } else if (embeddingCategory?.status === "ambiguous") {
+      structuredData.local_category_confidence = embeddingCategory.confidence;
+      structuredData.local_category_reason = embeddingCategory.reason;
+      structuredData.local_category_candidates = embeddingCategory.candidates.slice(0, 3);
     }
     structuredData.images = Array.from(new Set([
       ...structuredData.images,
@@ -920,7 +933,7 @@
     });
   }
 
-  function showImporterModal() {
+  async function showImporterModal() {
     const previousModal = document.getElementById(MODAL_ID);
     if (previousModal) previousModal.remove();
 
@@ -1011,12 +1024,15 @@
     });
 
     try {
-      payload = gatherProductData();
+      payload = await gatherProductData();
       const variantCount = payload.structured_data?.variants?.length || 0;
       const specificationCount = payload.structured_data?.specifications?.length || 0;
       summary.textContent = `Вариантов: ${variantCount} · Характеристик: ${specificationCount} · Фото: ${payload.images.length} · Видео: ${payload.video_urls.length} · Текст: ${payload.raw_text.length} символов`;
       submitButton.disabled = false;
-      status.textContent = "Товар будет сохранён как черновик. Цены назначаются вручную.";
+      const categoryConfidence = Number(payload.structured_data?.local_category_confidence || 0);
+      status.textContent = categoryConfidence >= 0.68
+        ? "Категория определена локальным ИИ. Товар будет сохранён как черновик."
+        : "Категория не подтверждена локальным ИИ — товар сохранится как черновик для проверки.";
     } catch (error) {
       summary.textContent = `Не удалось собрать данные страницы: ${error.message}`;
     }
@@ -1024,18 +1040,16 @@
 
   chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
     if (request.action === "openImporterModal" || request.action === "triggerImport") {
-      showImporterModal();
+      void showImporterModal().catch((error) => console.error("[M.Savdo importer]", error));
       sendResponse({ success: true, message: "Импортёр открыт" });
       return false;
     }
 
     if (request.action === "gatherProductData") {
-      try {
-        sendResponse({ success: true, payload: gatherProductData() });
-      } catch (error) {
-        sendResponse({ success: false, error: error.message });
-      }
-      return false;
+      void gatherProductData()
+        .then((payload) => sendResponse({ success: true, payload }))
+        .catch((error) => sendResponse({ success: false, error: error.message }));
+      return true;
     }
     return false;
   });

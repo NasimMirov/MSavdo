@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-test("extracts product title and SKU images when page heading is the seller's factory", () => {
+test("extracts product title and SKU images when page heading is the seller's factory", async () => {
   const title = "Portable solar camping light";
   const root = {
     result: { data: { Root: { fields: { dataJson: {
@@ -50,6 +50,7 @@ test("extracts product title and SKU images when page heading is the seller's fa
   });
   let response;
   listener({ action: "gatherProductData" }, {}, (value) => { response = value; });
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(response.success, true);
   assert.equal(response.payload.structured_data.title, title);
   assert.equal(response.payload.structured_data.specifications.length, 5);

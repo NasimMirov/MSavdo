@@ -171,6 +171,19 @@ async function handleImportProduct(payload, sender) {
       local_category_confidence: Number.isFinite(Number(sourceStructuredData.local_category_confidence))
         ? Number(sourceStructuredData.local_category_confidence)
         : 0,
+      local_category_reason: typeof sourceStructuredData.local_category_reason === "string"
+        ? sourceStructuredData.local_category_reason.slice(0, 100)
+        : "",
+      local_category_candidates: (Array.isArray(sourceStructuredData.local_category_candidates)
+        ? sourceStructuredData.local_category_candidates
+        : [])
+        .filter((item) => item && typeof item.path === "string")
+        .slice(0, 3)
+        .map((item) => ({
+          path: item.path.slice(0, 500),
+          rubric_id: Number.isSafeInteger(Number(item.rubric_id)) ? Number(item.rubric_id) : null,
+          score: Number.isFinite(Number(item.score)) ? Number(item.score) : null,
+        })),
       title_candidates: (Array.isArray(sourceStructuredData.title_candidates) ? sourceStructuredData.title_candidates : [])
         .filter((title) => typeof title === "string")
         .slice(0, 5)
@@ -285,6 +298,20 @@ async function handleImportProduct(payload, sender) {
   }
 }
 
+async function embedLocalText(texts) {
+  if (!Array.isArray(texts) || texts.length === 0 || texts.length > 500) throw new Error("Некорректный запрос локального классификатора.");
+  const response = await fetch("http://127.0.0.1:11434/api/embed", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "nomic-embed-text", input: texts.map((text) => String(text).slice(0, 1000)) }),
+    signal: AbortSignal.timeout(30000),
+  });
+  if (!response.ok) throw new Error(`Ollama HTTP ${response.status}`);
+  const data = await response.json();
+  if (!Array.isArray(data.embeddings) || data.embeddings.length !== texts.length) throw new Error("Ollama вернул неполные embeddings.");
+  return data.embeddings;
+}
+
 async function handlePing(targetUrl) {
   const base = targetUrl ? normalizeServerBase(targetUrl) : await getServerUrl();
   try {
@@ -303,6 +330,16 @@ async function handlePing(targetUrl) {
 }
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  if (request.action === "embedLocalText") {
+    if (!sender.tab && !isPopup(sender)) {
+      sendResponse({ success: false, error: "Локальный классификатор вызван из недоверенного контекста." });
+      return false;
+    }
+    embedLocalText(request.texts)
+      .then((embeddings) => sendResponse({ success: true, embeddings }))
+      .catch((error) => sendResponse({ success: false, error: error.message }));
+    return true;
+  }
   if (["pairImportKey", "getImportSetup", "getImportStatus"].includes(request.action)) {
     if (!isPopup(sender)) {
       sendResponse({ success: false, error: "Действие доступно только в окне расширения." });

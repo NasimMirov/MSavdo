@@ -62,6 +62,10 @@
     return rows[0] && titleScore(rows[0].value, rows[0].source, rows[0].index) > 0 ? rows[0].value : "";
   }
   let corrections = [];
+  let embeddingCatalogPromise = null;
+  const EMBEDDING_URL = "http://127.0.0.1:11434/api/embed";
+  const EMBEDDING_MODEL = "nomic-embed-text";
+
   function correctionKey(input) {
     return fold([input?.title, ...(input?.specifications || []).map((item) => `${item.name}:${item.value}`)].join(" ")).slice(0, 600);
   }
@@ -84,6 +88,66 @@
       if (area === "local" && changes.msavdoCategoryCorrections) setCorrections(changes.msavdoCategoryCorrections.newValue);
     });
   }
+  function cosine(a, b) {
+    let dot = 0, left = 0, right = 0;
+    for (let index = 0; index < Math.min(a.length, b.length); index += 1) {
+      dot += a[index] * b[index];
+      left += a[index] * a[index];
+      right += b[index] * b[index];
+    }
+    return left && right ? dot / Math.sqrt(left * right) : 0;
+  }
+
+  async function embed(texts) {
+    if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) throw new Error("Локальный AI service worker недоступен");
+    const result = await new Promise((resolve, reject) => {
+      chrome.runtime.sendMessage({ action: "embedLocalText", texts }, (response) => {
+        if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+        if (!response?.success) return reject(new Error(response?.error || "Ollama недоступен"));
+        resolve(response);
+      });
+    });
+    if (!Array.isArray(result.embeddings) || result.embeddings.length !== texts.length) throw new Error("Ollama вернул неполные embeddings");
+    return result.embeddings;
+  }
+
+  async function classifyWithEmbeddings(input) {
+    const categories = Array.isArray(window.MSAVDO_SOMON_CATALOG) ? window.MSAVDO_SOMON_CATALOG : [];
+    if (!categories.length) return null;
+    if (!embeddingCatalogPromise) {
+      embeddingCatalogPromise = (async () => {
+        const cacheKey = `msavdoSomonEmbeddings:${categories.length}:${categories[0]?.path || ""}:${categories.at(-1)?.path || ""}`;
+        if (typeof chrome !== "undefined" && chrome.storage?.local) {
+          const cached = await chrome.storage.local.get(cacheKey);
+          if (Array.isArray(cached?.[cacheKey]) && cached[cacheKey].length === categories.length) return cached[cacheKey];
+        }
+        const result = await embed(categories.map((row) => row.path));
+        if (typeof chrome !== "undefined" && chrome.storage?.local) {
+          try { await chrome.storage.local.set({ [cacheKey]: result }); } catch { /* cache is optional */ }
+        }
+        return result;
+      })().catch(() => null);
+    }
+    const catalogEmbeddings = await embeddingCatalogPromise;
+    if (!catalogEmbeddings) return null;
+    const text = [input?.title, input?.description, input?.category_hint, ...(input?.specifications || []).map((item) => `${item.name} ${item.value}`)].filter(Boolean).join(" ");
+    if (!text.trim()) return null;
+    const [productEmbedding] = await embed([text]);
+    const ranked = categories.map((row, index) => ({ row, score: cosine(productEmbedding, catalogEmbeddings[index]) }))
+      .sort((a, b) => b.score - a.score);
+    const best = ranked[0], second = ranked[1];
+    if (!best) return null;
+    const confidence = Math.max(0, Math.min(0.99, 0.5 + (best.score - (second?.score || 0)) * 4));
+    return {
+      status: confidence >= 0.68 ? "classified" : "ambiguous",
+      confidence: Number(confidence.toFixed(4)),
+      path: confidence >= 0.68 ? best.row.path : undefined,
+      rubric_id: confidence >= 0.68 ? best.row.rubric_id : undefined,
+      reason: "local_embedding_catalog",
+      candidates: ranked.slice(0, 3).map((item) => ({ ...item.row, score: Number(item.score.toFixed(4)) })),
+    };
+  }
+
   function classify(input) {
     const remembered = corrections.find((item) => item && item.key && correctionKey(input).includes(item.key));
     if (remembered && Number.isSafeInteger(Number(remembered.rubric_id)) && remembered.path) {
@@ -113,5 +177,5 @@
     if (margin < 2 || confidence < 0.7) return { status: "ambiguous", confidence: Number(confidence.toFixed(4)), candidates: scores.slice(0, 3).map((x) => x.row) };
     return { status: "classified", confidence: Number(confidence.toFixed(4)), path: best.row.path, rubric_id: best.row.rubric_id, candidates: scores.slice(0, 3).map((x) => x.row) };
   }
-  window.MsavdoLocalAI = { chooseTitle, classify, isSellerName, cleanTitle, setCorrections, rememberCorrection, correctionKey };
+  window.MsavdoLocalAI = { chooseTitle, classify, classifyWithEmbeddings, isSellerName, cleanTitle, setCorrections, rememberCorrection, correctionKey };
 })();
