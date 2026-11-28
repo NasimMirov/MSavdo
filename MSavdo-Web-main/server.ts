@@ -5313,15 +5313,31 @@ app.post('/api/add-product', (req, res, next) => {
     finalTitle = cleanBannedWordsAndPhrases(finalTitle);
     finalDesc = cleanProductDescription(cleanBannedWordsAndPhrases(finalDesc));
 
-    // Facts from the product override a contradictory marketplace category.
-    // The source path remains a fallback when the product evidence is silent.
+    const localCategoryPath = typeof structured_data?.local_category_path === 'string'
+      ? structured_data.local_category_path.trim()
+      : '';
+    const localCategoryConfidence = Number(structured_data?.local_category_confidence) || 0;
+    const localCategoryReason = typeof structured_data?.local_category_reason === 'string'
+      ? structured_data.local_category_reason
+      : '';
+    const localCategoryRubricId = Number(structured_data?.local_rubric_id);
+    const localCategory = somonCategoryByPath.get(localCategoryPath);
+    const trustedLocalCategory = localCategory
+      && STRICT_ALLOWED_CATEGORIES.includes(localCategory.path)
+      && localCategory.rubric_id === localCategoryRubricId
+      && localCategoryReason === 'local_embedding_reranker'
+      && localCategoryConfidence >= 0.82
+      ? localCategory
+      : undefined;
+
+    // A validated local classifier decision wins. Hand-selected categories remain explicit overrides.
     const factualImportCategory = resolveImportSubcategory(
       '',
       `${finalTitle} ${finalDesc}`.trim(),
       { ...structuredMedia, specifications: specificationsToProcess },
       false,
     );
-    finalCategory = factualImportCategory || sourceCategoryPath || resolveImportSubcategory(
+    finalCategory = trustedLocalCategory?.path || factualImportCategory || sourceCategoryPath || resolveImportSubcategory(
       finalCategory,
       finalTitle,
       structuredMedia,
@@ -5434,26 +5450,10 @@ app.post('/api/add-product', (req, res, next) => {
 
     console.log(`✓ Товар успешно создан: ID=${productId}, Артикул=${baseSku}, Вариантов=${createdVariants.length}, Характеристик=${specificationsToProcess.length}`);
 
-    const localCategoryPath = structured_data && typeof structured_data === 'object' && !Array.isArray(structured_data)
-      && typeof structured_data.local_category_path === 'string'
-      ? structured_data.local_category_path.trim()
-      : '';
-    const localCategoryConfidence = structured_data && typeof structured_data === 'object' && !Array.isArray(structured_data)
-      ? Number(structured_data.local_category_confidence)
-      : 0;
-    const localCategoryReason = structured_data && typeof structured_data === 'object' && !Array.isArray(structured_data)
-      && typeof structured_data.local_category_reason === 'string'
-      ? structured_data.local_category_reason
-      : '';
     const localCategoryCandidates = structured_data && typeof structured_data === 'object' && !Array.isArray(structured_data)
       && Array.isArray(structured_data.local_category_candidates)
       ? structured_data.local_category_candidates
       : [];
-    const trustedLocalCategory = localCategoryPath
-      && localCategoryConfidence >= (localCategoryReason === 'local_embedding_reranker' ? 0.82 : 0.78)
-      && STRICT_ALLOWED_CATEGORIES.includes(localCategoryPath)
-      ? somonCategoryByPath.get(localCategoryPath)
-      : undefined;
 
     let automaticAi: { status: string; message: string } | undefined;
     if (automatic_ai === true) {
