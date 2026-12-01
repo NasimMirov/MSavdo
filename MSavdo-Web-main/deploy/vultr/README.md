@@ -12,7 +12,7 @@ The Vultr account's Shared CPU selector currently lists:
 
 See Vultr's [Regular Performance Cloud Compute pricing](https://www.vultr.com/products/regular-performance-compute/) and [automatic backup pricing](https://docs.vultr.com/support/platform/billing/how-much-does-it-cost-to-enable-automatic-backups); confirm the current total and region in the account before deploying.
 
-The $5 plan is a tight budget compromise, not a guarantee of stable production. Amvera also had 1 GB RAM, and its outage was not proven to be caused by resource limits. The $10 plan provides more headroom for Node.js, SQLite and image processing. The initial migrated data snapshot was 14.3 MB across 113 files; monitor disk usage as the catalog and uploads grow.
+The $5 plan is a tight budget compromise, not a guarantee of stable production. The $10 plan provides more headroom for Node.js, SQLite and image processing. The initial migrated data snapshot was 14.3 MB across 113 files; monitor disk usage as the catalog and uploads grow.
 
 Choose a European region with good latency to Tajikistan from the locations actually offered in the Vultr account. Use a supported Ubuntu LTS image and add an SSH public key (never share the private key). Restrict inbound SSH to a trusted IP where possible; allow public TCP ports 80 and 443 for HTTPS. Vultr's [instance provisioning guide](https://docs.vultr.com/products/compute/instances/cloud-compute/provisioning) describes the instance and backup options.
 
@@ -24,7 +24,7 @@ Create `.env` from `.env.example` on the instance; never commit `.env` or paste 
 
 The API stores its SQLite database at `/data/msavdo.db` and uploaded images under `/data/uploads`. Compose bind-mounts `deploy/vultr/data` to `/data`; keep this directory and the downloaded backup private.
 
-Before cutover, obtain a consistent backup containing `msavdo.db` and `uploads/` from Amvera or an existing M.Savdo backup archive. The in-app backup is a ZIP containing those paths. Since the Amvera API is currently unavailable, do not assume the in-app download is reachable. Do not copy only `msavdo.db` from a running SQLite service; the database may also have WAL state. If no consistent backup can be obtained, stop and resolve data access before switching DNS.
+Before cutover, obtain a consistent backup containing `msavdo.db` and `uploads/` (the in-app backup ZIP from the admin panel contains those paths). Do not copy only `msavdo.db` from a running SQLite service; the database may also have WAL state. If no consistent backup can be obtained, stop and resolve data access before switching DNS.
 
 On the instance, extract the verified archive so the resulting paths are:
 
@@ -60,4 +60,4 @@ Wait until `api` is healthy. Caddy obtains and renews the HTTPS certificate afte
 
 At cutover, change the DNS A record for `api.msavdo.shop` to the Vultr public IPv4 address. Remove or update any stale AAAA record unless IPv6 is configured on the instance. The Vercel frontend and its rewrites need no hostname change.
 
-Keep Amvera and its data intact as a rollback source until you deliberately choose to retire it. Vultr automatic backups cover the instance's active filesystem, not attached block storage, and are not a replacement for a private off-server backup of M.Savdo data.
+Vultr automatic backups cover the instance's active filesystem, not attached block storage, and are not a replacement for a private off-server backup of M.Savdo data.

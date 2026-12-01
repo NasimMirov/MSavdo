@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "M.Savdo — импорт товаров v5.4.2",
-  "version": "5.4.2",
-  "description": "Импорт товаров с 1688.com, Pinduoduo и Taobao в M.Savdo.",
+  "name": "M.Savdo — импорт товаров v5.5.0",
+  "version": "5.5.0",
+  "description": "Импорт товаров с 1688.com в M.Savdo.",
   "permissions": [
     "activeTab",
     "scripting",
@@ -25,16 +25,6 @@
       "matches": [
         "*://*.1688.com/*",
         "*://1688.com/*",
-        "*://*.yangkeduo.com/*",
-        "*://yangkeduo.com/*",
-        "*://*.pinduoduo.com/*",
-        "*://pinduoduo.com/*",
-        "*://*.taobao.com/*",
-        "*://taobao.com/*",
-        "*://*.tmall.com/*",
-        "*://tmall.com/*",
-        "*://*.alibaba.com/*",
-        "*://alibaba.com/*",
         "*://*.translate.goog/*"
       ],
       "js": ["somon-catalog.js", "local-ai.js", "content.js"],

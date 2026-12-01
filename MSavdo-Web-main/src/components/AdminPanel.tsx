@@ -52,6 +52,7 @@ import { apiFetch, apiUrl } from '../api';
 import { useI18n } from '../i18n';
 import { COLOR_IMAGE_SPEC_PREFIX, extractProductColors, normalizeProductColor, removeProductColor } from '../utils/productDescription';
 import { calculateManualVariantPrice } from '../utils/pricing';
+import { checkLocalAi, proofreadDescriptionLocally, suggestCategoryLocally, suggestTitleLocally, LocalAiError } from '../utils/localAi';
 
 interface TelegramLoginResult {
   id_token?: string;
@@ -140,6 +141,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [editingProduct, setEditingProduct] = useState<any | null>(null);
   const [productSuggestionInProgress, setProductSuggestionInProgress] = useState<'title' | 'category' | 'description' | 'description-proofread' | null>(null);
+  const [productSuggestionStage, setProductSuggestionStage] = useState('');
   const [categoryEditorProduct, setCategoryEditorProduct] = useState<any | null>(null);
   const [categoryDraftId, setCategoryDraftId] = useState('');
   const [isSavingCategory, setIsSavingCategory] = useState(false);
@@ -1563,56 +1565,139 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return;
     }
     setProductSuggestionInProgress(action);
+    setProductSuggestionStage('');
     setProductSaveError('');
+    const snapshotChanged = (current: any) => !current || current.id !== snapshot.id || current.title !== snapshot.title ||
+      current.description !== snapshot.description || current.specifications !== snapshot.specifications ||
+      (action === 'category' && current.category_id !== snapshot.category_id);
     try {
-      const normalizedSpecifications = Array.isArray(snapshot.specifications)
+      const normalizedSpecifications: Array<{ name: string; value: string }> = (Array.isArray(snapshot.specifications)
         ? snapshot.specifications
         : typeof snapshot.specifications === 'string'
           ? (() => { try { const parsed = JSON.parse(snapshot.specifications); return Array.isArray(parsed) ? parsed : []; } catch { return []; } })()
-          : [];
-      const response = await adminFetch('/api/admin/product-suggestions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action,
-          title: productTitle,
-          description: snapshot.description || '',
-          specifications: action === 'description-proofread' ? [] : normalizedSpecifications,
-          delivery_type: snapshot.delivery_type === 'stock' ? 'stock' : 'order',
-        }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Не удалось получить рекомендацию');
-      if (action === 'category' && (!Number.isSafeInteger(data.category_id) || typeof data.category_name !== 'string')) {
-        throw new Error('Сервер вернул некорректную категорию');
+          : [])
+        .filter((item: any) => item && typeof item.name === 'string' && typeof item.value === 'string');
+      const localProduct = { title: productTitle, description: snapshot.description || '', specifications: normalizedSpecifications };
+      const requestServer = async (extra: Record<string, unknown> = {}) => {
+        const response = await adminFetch('/api/admin/product-suggestions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action,
+            title: productTitle,
+            description: snapshot.description || '',
+            specifications: action === 'description-proofread' ? [] : normalizedSpecifications,
+            delivery_type: snapshot.delivery_type === 'stock' ? 'stock' : 'order',
+            ...extra,
+          }),
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'Не удалось получить рекомендацию');
+        return data;
+      };
+
+      let result: { title?: string; description?: string; category_id?: number; category_name?: string } = {};
+      let sourceLabel = '';
+      let localAiNote = '';
+      // Local AI (Ollama on this computer) first; the server/TokenPlan is the fallback.
+      const localStatus = action === 'description' ? { available: false, error: '' } : await checkLocalAi();
+
+      if (action === 'title' || action === 'description-proofread') {
+        if (localStatus.available) {
+          try {
+            setProductSuggestionStage('Локальный ИИ…');
+            result = action === 'title'
+              ? { title: await suggestTitleLocally(localProduct) }
+              : { description: await proofreadDescriptionLocally(localProduct.description) };
+            sourceLabel = 'локальный ИИ';
+          } catch (error) {
+            // Refusing to edit a template-only description is final: TokenPlan would rewrite the template.
+            if (action === 'description-proofread' && error instanceof LocalAiError && /свободного русского текста/.test(error.message)) throw error;
+            localAiNote = error instanceof Error ? error.message : 'Локальный ИИ не ответил.';
+          }
+        } else {
+          localAiNote = localStatus.error;
+        }
+        if (!sourceLabel) {
+          setProductSuggestionStage('TokenPlan…');
+          const data = await requestServer();
+          const key = action === 'title' ? 'title' : 'description';
+          if (typeof data[key] !== 'string' || !data[key].trim()) throw new Error('Сервер вернул пустой результат');
+          result = { [key]: data[key] };
+          sourceLabel = 'TokenPlan';
+        }
+      } else if (action === 'category') {
+        setProductSuggestionStage('Правила…');
+        // With local AI available the server only runs its rule classifier (no TokenPlan call).
+        const rules = await requestServer(localStatus.available ? { rules_only: true } : {});
+        const serverResult = Number.isSafeInteger(rules.category_id) && typeof rules.category_name === 'string'
+          ? { category_id: rules.category_id as number, category_name: rules.category_name as string }
+          : null;
+        const serverLabel = rules.source === 'rules' ? (rules.precise ? 'точное правило' : 'правила классификатора') : 'TokenPlan';
+        if (serverResult && (rules.precise === true || !localStatus.available)) {
+          result = serverResult;
+          sourceLabel = serverLabel;
+          if (!localStatus.available) localAiNote = localStatus.error;
+        } else if (localStatus.available) {
+          try {
+            setProductSuggestionStage('Локальный ИИ…');
+            const choice = await suggestCategoryLocally(
+              localProduct,
+              selectableCategories.map((category: any) => ({ path: String(category.path || category.name), rubric_id: Number(category.rubric_id) })),
+              Array.isArray(rules.candidates) ? rules.candidates : [],
+            );
+            const matched = choice ? selectableCategories.find((category: any) => Number(category.rubric_id) === choice.rubric_id) : null;
+            if (matched) {
+              result = { category_id: matched.id, category_name: matched.name };
+              sourceLabel = choice?.item ? `локальный ИИ: «${choice.item}»` : 'локальный ИИ';
+            } else {
+              localAiNote = 'Локальный ИИ не нашёл подходящую категорию.';
+            }
+          } catch (error) {
+            localAiNote = error instanceof Error ? error.message : 'Локальный ИИ не ответил.';
+          }
+          if (!sourceLabel && serverResult) {
+            result = serverResult;
+            sourceLabel = serverLabel;
+          }
+          if (!sourceLabel) {
+            setProductSuggestionStage('TokenPlan…');
+            const data = await requestServer();
+            if (Number.isSafeInteger(data.category_id) && typeof data.category_name === 'string') {
+              result = { category_id: data.category_id, category_name: data.category_name };
+              sourceLabel = data.source === 'rules' ? 'правила классификатора' : 'TokenPlan';
+            }
+          }
+        } else {
+          localAiNote = localStatus.error;
+        }
+        if (!sourceLabel) throw new Error(localAiNote || 'Не удалось подобрать категорию. Выберите её вручную.');
+      } else {
+        const data = await requestServer();
+        if (typeof data.description !== 'string' || !data.description.trim()) throw new Error('Сервер вернул пустой результат');
+        result = { description: data.description };
+        sourceLabel = 'шаблон';
       }
-      if ((action === 'description' || action === 'description-proofread' || action === 'title') && (typeof data[action === 'description-proofread' ? 'description' : action] !== 'string' || !data[action === 'description-proofread' ? 'description' : action].trim())) {
-        throw new Error('Сервер вернул пустой результат');
-      }
-      const current = editingProductRef.current;
-      if (!current || current.id !== snapshot.id || current.title !== snapshot.title ||
-          current.description !== snapshot.description || current.specifications !== snapshot.specifications ||
-          (action === 'category' && current.category_id !== snapshot.category_id)) {
+
+      if (snapshotChanged(editingProductRef.current)) {
         setProductSaveError('Данные товара изменились во время запроса. Повторите запрос, чтобы сохранить ваши правки.');
         return;
       }
       setEditingProduct((current: any) => {
-        if (!current || current.id !== snapshot.id || current.title !== snapshot.title ||
-          current.description !== snapshot.description || current.specifications !== snapshot.specifications ||
-          (action === 'category' && current.category_id !== snapshot.category_id)) {
-          return current;
-        }
-        const resultKey = action === 'description-proofread' ? 'description' : action;
-        return action === 'category'
-          ? { ...current, category_id: data.category_id, category_name: data.category_name }
-          : { ...current, [resultKey]: data[resultKey] };
+        if (snapshotChanged(current)) return current;
+        if (action === 'category') return { ...current, category_id: result.category_id, category_name: result.category_name };
+        return action === 'title' ? { ...current, title: result.title } : { ...current, description: result.description };
       });
-      showNotice('Рекомендация получена. Проверьте её перед сохранением товара.');
+      const unchanged = (action === 'title' && result.title === snapshot.title)
+        || ((action === 'description-proofread' || action === 'description') && result.description === snapshot.description)
+        || (action === 'category' && result.category_id === snapshot.category_id);
+      showNotice(`${unchanged ? 'Изменений не требуется' : 'Рекомендация получена'} (${sourceLabel}). Проверьте её перед сохранением товара.${localAiNote ? ` Локальный ИИ не использован: ${localAiNote}` : ''}`);
     } catch (error) {
       console.error('[Product Suggestion]', error);
       setProductSaveError(error instanceof Error ? error.message : 'Не удалось получить рекомендацию');
     } finally {
       setProductSuggestionInProgress(null);
+      setProductSuggestionStage('');
     }
   };
 
@@ -4051,7 +4136,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </label>
                 <button type="button" disabled={productSuggestionInProgress !== null} onClick={() => void handleProductSuggestion('title')}
                   className="rounded-lg bg-purple-100 px-2 py-1 text-[10px] font-bold text-purple-700 disabled:opacity-50">
-                  {productSuggestionInProgress === 'title' ? 'Улучшаем…' : 'Улучшить с ИИ'}
+                  {productSuggestionInProgress === 'title' ? (productSuggestionStage || 'Улучшаем…') : 'Улучшить с ИИ'}
                 </button>
                 </div>
                 <input
@@ -4077,7 +4162,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </button>
                     <button type="button" disabled={productSuggestionInProgress !== null} onClick={() => void handleProductSuggestion('description-proofread')}
                       className="rounded-lg bg-purple-100 px-2 py-1 text-[10px] font-bold text-purple-700 disabled:opacity-50">
-                      {productSuggestionInProgress === 'description-proofread' ? 'Исправляем…' : 'Исправить с ИИ'}
+                      {productSuggestionInProgress === 'description-proofread' ? (productSuggestionStage || 'Исправляем…') : 'Исправить с ИИ'}
                     </button>
                   </div>
                 </div>
@@ -4186,7 +4271,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <button type="button" disabled={productSuggestionInProgress !== null} onClick={() => void handleProductSuggestion('category')}
                       className="text-[10px] font-bold text-purple-700 bg-purple-100 border border-purple-200 px-2 py-0.5 rounded-full flex items-center gap-1 disabled:opacity-50">
                       <Sparkles className="w-2.5 h-2.5 text-purple-600" />
-                      <span>{productSuggestionInProgress === 'category' ? 'Подбираем…' : 'Подобрать категорию'}</span>
+                      <span>{productSuggestionInProgress === 'category' ? (productSuggestionStage || 'Подбираем…') : 'Подобрать категорию'}</span>
                     </button>
                   </div>
                   <select

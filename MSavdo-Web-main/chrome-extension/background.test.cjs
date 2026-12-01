@@ -55,7 +55,10 @@ test("imports to the main catalog even when an old server address is saved", asy
   assert.match(unconfirmed.error, /не подтвердил создание черновика/);
   const invalid = await send({ raw_html_text: code, original_link: "https://example.com/" });
   assert.equal(invalid.success, false);
-  assert.match(invalid.error, /маркетплейсов/);
+  assert.match(invalid.error, /1688/);
+  const pinduoduo = await send({ raw_html_text: code, original_link: "https://mobile.yangkeduo.com/goods.html?goods_id=1" });
+  assert.equal(pinduoduo.success, false);
+  assert.match(pinduoduo.error, /1688/);
 });
 
 test("reports structured errors and unexpected server responses without hiding HTTP status", async () => {

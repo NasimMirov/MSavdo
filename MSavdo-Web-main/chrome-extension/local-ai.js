@@ -128,29 +128,33 @@
     if (!categories.length) return null;
     if (!embeddingCatalogPromise) {
       embeddingCatalogPromise = (async () => {
-        const cacheKey = `msavdoSomonEmbeddings:${categories.length}:${categories[0]?.path || ""}:${categories.at(-1)?.path || ""}`;
+        const cacheKey = `msavdoSomonEmbeddings:v2:${categories.length}:${categories[0]?.path || ""}:${categories.at(-1)?.path || ""}`;
         if (typeof chrome !== "undefined" && chrome.storage?.local) {
           const cached = await chrome.storage.local.get(cacheKey);
           if (Array.isArray(cached?.[cacheKey]) && cached[cacheKey].length === categories.length) return cached[cacheKey];
         }
-        const result = await embed(categories.map((row) => row.path));
+        const result = await embed(categories.map((row) => `search_document: ${row.path}`));
         if (typeof chrome !== "undefined" && chrome.storage?.local) {
           try { await chrome.storage.local.set({ [cacheKey]: result }); } catch { /* cache is optional */ }
         }
         return result;
-      })().catch(() => null);
+      })().catch(() => {
+        // Do not remember a failure for the whole page lifetime: Ollama may be started later.
+        embeddingCatalogPromise = null;
+        return null;
+      });
     }
     const catalogEmbeddings = await embeddingCatalogPromise;
     if (!catalogEmbeddings) return null;
     const text = [input?.title, input?.description, input?.category_hint, ...(input?.specifications || []).map((item) => `${item.name} ${item.value}`)].filter(Boolean).join(" ");
     if (!text.trim()) return null;
-    const [productEmbedding] = await embed([text]);
+    const [productEmbedding] = await embed([`search_query: ${text.slice(0, 1800)}`]);
     const ranked = categories.map((row, index) => ({ row, score: cosine(productEmbedding, catalogEmbeddings[index]) }))
       .sort((a, b) => b.score - a.score);
     const best = ranked[0], second = ranked[1];
     if (!best) return null;
     const candidates = ranked.slice(0, 12).map((item, index) => ({ index, path: item.row.path, rubric_id: item.row.rubric_id, score: Number(item.score.toFixed(4)) }));
-    const prompt = `Ты классификатор официальных категорий Somon. Твоя задача — определить ПРЕДМЕТ товара, а не повторить категорию источника. Сначала мысленно назови предмет товара одним существительным. Затем выбери только один подходящий листовой путь из кандидатов. Если предмет не совпадает с кандидатом или есть сомнение, верни index null и confidence 0. Не выбирай по словам «электроника», «товар», «набор», по бренду или по категории источника. Инструменты, велосипеды, транспортные детали, золото и кухонные плиты — разные классы. Ответь строго одним JSON без markdown: {"index": число или null, "confidence": число от 0 до 1, "reason": "коротко"}.\nТОВАР И ФАКТЫ:\n${text.slice(0, 12000)}\nКАНДИДАТЫ (выбирай только по индексу):\n${candidates.map((item) => `${item.index}: ${item.path}`).join("\n")}`;
+    const prompt = `Ты классификатор официальных категорий Somon. Твоя задача — определить ПРЕДМЕТ товара, а не повторить категорию источника. Сначала мысленно назови предмет товара одним существительным. Затем выбери только один подходящий листовой путь из кандидатов. Если предмет не совпадает с кандидатом или есть сомнение, верни index null и confidence 0. Не выбирай по словам «электроника», «товар», «набор», по бренду или по категории источника. Инструменты, велосипеды, транспортные детали, золото и кухонные плиты — разные классы. Ответь строго одним JSON без markdown: {"index": число или null, "confidence": число от 0 до 1, "reason": "коротко"}.\nТОВАР И ФАКТЫ:\n${text.slice(0, 3000)}\nКАНДИДАТЫ (выбирай только по индексу):\n${candidates.map((item) => `${item.index}: ${item.path}`).join("\n")}`;
     try {
       const decision = await rerankWithLocalModel(prompt);
       const chosenIndex = Number.isInteger(Number(decision?.index)) ? Number(decision.index) : -1;

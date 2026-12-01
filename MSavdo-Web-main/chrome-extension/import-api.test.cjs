@@ -18,9 +18,11 @@ test("isolated import, AI authorization, server pricing and promotion limits", {
   fs.mkdirSync(data, { recursive: true });
   fs.mkdirSync(path.join(temp, "scripts"), { recursive: true });
   fs.copyFileSync(path.join(project, "server.ts"), path.join(temp, "server.ts"));
-  fs.copyFileSync(path.join(project, "src", "data", "somonCategories.ts"), path.join(data, "somonCategories.ts"));
+  for (const file of fs.readdirSync(path.join(project, "src", "data"))) {
+    fs.copyFileSync(path.join(project, "src", "data", file), path.join(data, file));
+  }
   fs.copyFileSync(path.join(project, "scripts", "somon_classifier.py"), path.join(temp, "scripts", "somon_classifier.py"));
-  for (const file of ["semanticAi.ts", "pricing.ts", "productDescription.ts", "importVariants.ts", "importAiPrompt.ts", "promotions.ts", "tokenPlan.ts", "catalogSnapshotRestore.ts", "catalogBackup.ts", "productWatermark.ts", "demoSeed.ts", "catalogSearch.ts", "videoShuffle.ts"]) {
+  for (const file of ["semanticAi.ts", "pricing.ts", "productDescription.ts", "importVariants.ts", "importAiPrompt.ts", "promotions.ts", "tokenPlan.ts", "catalogSnapshotRestore.ts", "catalogBackup.ts", "productWatermark.ts", "demoSeed.ts", "catalogSearch.ts", "videoShuffle.ts", "somonAttributes.ts"]) {
     fs.copyFileSync(path.join(project, "src", "utils", file), path.join(utils, file));
   }
   fs.mkdirSync(path.join(temp, "public"));

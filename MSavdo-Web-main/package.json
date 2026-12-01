@@ -12,7 +12,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "sync:somon-guide": "node scripts/sync-somon-guide.mjs",
-    "generate:somon-categories": "node scripts/generate-somon-categories.mjs"
+    "generate:somon-categories": "node scripts/generate-somon-categories.mjs",
+    "sync:somon-attributes": "tsx scripts/sync-somon-attributes.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

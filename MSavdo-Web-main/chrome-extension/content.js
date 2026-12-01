@@ -872,7 +872,11 @@
     const embeddingCategory = await (window.MsavdoLocalAI?.classifyWithEmbeddings
       ? window.MsavdoLocalAI.classifyWithEmbeddings(categoryInput)
       : Promise.resolve(null)).catch(() => null);
-    const selectedCategory = embeddingCategory || localCategory;
+    const selectedCategory = embeddingCategory?.status === "classified"
+      ? embeddingCategory
+      : localCategory?.status === "classified"
+        ? localCategory
+        : embeddingCategory || localCategory;
     if (selectedCategory?.status === "classified") {
       structuredData.local_category_path = selectedCategory.path;
       structuredData.local_rubric_id = selectedCategory.rubric_id;
@@ -1012,6 +1016,12 @@
         if (!response || !response.success) {
           throw new Error(response?.error || "Сервер не сохранил товар");
         }
+        if (response.duplicate) {
+          status.style.color = "#b45309";
+          status.textContent = response.message;
+          submitButton.textContent = "Уже импортирован";
+          return;
+        }
         status.style.color = "#047857";
         status.textContent = `Товар сохранён в черновики msavdo.shop: ${response.product.title}. Артикул: ${response.product.base_sku}, ID: ${response.product.id}.`;
         submitButton.textContent = "Импорт завершён";
@@ -1030,9 +1040,13 @@
       summary.textContent = `Вариантов: ${variantCount} · Характеристик: ${specificationCount} · Фото: ${payload.images.length} · Видео: ${payload.video_urls.length} · Текст: ${payload.raw_text.length} символов`;
       submitButton.disabled = false;
       const categoryConfidence = Number(payload.structured_data?.local_category_confidence || 0);
-      status.textContent = categoryConfidence >= 0.68
-        ? "Категория определена локальным ИИ. Товар будет сохранён как черновик."
-        : "Категория не подтверждена локальным ИИ — товар сохранится как черновик для проверки.";
+      const localPath = String(payload.structured_data?.local_category_path || "");
+      const categoryReason = String(payload.structured_data?.local_category_reason || "");
+      status.textContent = categoryConfidence >= 0.68 && localPath
+        ? `Категория (локальный ИИ): ${localPath.split(" / ").slice(-2).join(" / ")}. Товар будет сохранён как черновик.`
+        : categoryReason === "local_reranker_unavailable"
+          ? "Локальный ИИ (Ollama) недоступен — категорию подберёт сервер. Проверьте её в черновике."
+          : "Категория не подтверждена локальным ИИ — товар сохранится как черновик для проверки.";
     } catch (error) {
       summary.textContent = `Не удалось собрать данные страницы: ${error.message}`;
     }

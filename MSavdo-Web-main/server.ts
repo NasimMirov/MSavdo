@@ -30,6 +30,7 @@ import { shouldSeedDemoProducts } from './src/utils/demoSeed.js';
 import { catalogSearchCondition, catalogSearchTerms, escapeSearchLike } from './src/utils/catalogSearch.js';
 import { SOMON_CATEGORIES } from './src/data/somonCategories.js';
 import { SOMON_REQUIRED_ATTRIBUTES } from './src/data/somonRequiredAttributes.js';
+import { getSomonRequiredSlugs, getSomonRubricFeatures, resolveSomonAttributeValues } from './src/utils/somonAttributes.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -789,6 +790,7 @@ type PythonCategoryResult = {
   path?: string | null;
   rubric_id?: number | null;
   confidence?: number;
+  candidates?: string[];
 };
 
 function runPythonCategoryClassifier(input: {
@@ -1167,21 +1169,22 @@ try {
     upsertCategory.run(categoryPath, parentId ?? null);
   }
 
-  const existingProducts = db.prepare(`
+  // Only fill drafts that have no valid category yet. A category chosen by the
+  // admin, the classifier or the extension must survive server restarts.
+  const uncategorizedDrafts = db.prepare(`
     SELECT p.id, p.title, p.description, p.specifications
     FROM products p
-    WHERE p.status = 'draft'
+    LEFT JOIN categories c ON c.id = p.category_id
+    WHERE p.status = 'draft' AND (p.category_id IS NULL OR c.id IS NULL OR c.name NOT LIKE '% / %')
   `).all() as Array<{ id: number; title: string | null; description: string | null; specifications: string | null }>;
   const updateProductCategory = db.prepare('UPDATE products SET category_id = ? WHERE id = ?');
-  for (const product of existingProducts) {
+  for (const product of uncategorizedDrafts) {
     const specificationText = product.specifications || '';
     const factualText = `${product.title || ''} ${product.description || ''} ${specificationText}`.trim();
     const destination = normalizeSubcategoryName('', factualText);
-    if (!destination || !allowedCategoryNames.has(destination)) {
-      updateProductCategory.run(null, product.id);
-      continue;
+    if (destination && allowedCategoryNames.has(destination)) {
+      updateProductCategory.run(getFixedSubcategoryId(destination), product.id);
     }
-    updateProductCategory.run(getFixedSubcategoryId(destination), product.id);
   }
 
   const fixedNames = Array.from(allowedCategoryNames);
@@ -1901,6 +1904,20 @@ function normalizeProductSourceLink(value: unknown): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+// 1688 links differ only by tracking parameters (spm, etc.); the offer id is the stable key.
+function findImportedProductBySourceLink(link: unknown): { id: number; title: string; base_sku: string; status: string } | undefined {
+  if (typeof link !== 'string' || !link.trim() || link.length > 2048) return undefined;
+  let url: URL;
+  try { url = new URL(link.trim()); } catch { return undefined; }
+  const offerId = url.pathname.match(/\/offer\/(\d{6,20})\.html/i)?.[1];
+  if (!offerId || !/(?:^|\.)1688\.com$|1688-com\.translate\.goog$/i.test(url.hostname)) return undefined;
+  return db.prepare(`
+    SELECT id, title, base_sku, status FROM products
+    WHERE original_link LIKE ? AND COALESCE(status, '') != 'deleted'
+    ORDER BY id DESC LIMIT 1
+  `).get(`%/offer/${offerId}.html%`) as { id: number; title: string; base_sku: string; status: string } | undefined;
 }
 
 interface VisualSkuItem {
@@ -2900,7 +2917,7 @@ app.post('/api/admin/telegram-auth/login', checkTelegramLoginIpBlock, telegramLo
     if (!telegramUserId || !adminTelegramAllowedIds.has(telegramUserId)) {
       return res.status(403).json({
         error: `Telegram ID ${telegramUserId} не разрешён для входа. `
-          + 'Сравните его с ADMIN_TELEGRAM_ALLOWED_IDS в Amvera; после изменения списка перезапустите сервер.',
+          + 'Сравните его с ADMIN_TELEGRAM_ALLOWED_IDS в deploy/vultr/.env на сервере Vultr; после изменения списка перезапустите контейнер (docker compose up -d).',
       });
     }
 
@@ -4414,15 +4431,53 @@ app.post('/api/admin/product-suggestions', requireAdmin, importAssistantRateLimi
     return res.json({ description: improvedDescription, source: 'local-template' });
   }
 
+  // Category: the rule-based classifier runs first. Precise title/spec
+  // signals win outright; otherwise the editor may ask the administrator's
+  // local AI (rules_only) using these candidates, and TokenPlan is the last resort.
+  let ruleCategory: { category_id: number; category_name: string; confidence: number; precise: boolean } | null = null;
+  let ruleCandidates: string[] = [];
+  if (action === 'category') {
+    try {
+      const classification = await runPythonCategoryClassifier({
+        title: title.trim(), description: description.slice(0, 12000), specifications: safeSpecifications,
+      });
+      ruleCandidates = (Array.isArray(classification.candidates) ? classification.candidates : [])
+        .filter((candidate): candidate is string => typeof candidate === 'string' && STRICT_ALLOWED_CATEGORIES.includes(candidate))
+        .slice(0, 8);
+      const categoryId = classification.status === 'classified' && classification.path ? resolveCategoryId(classification.path) : null;
+      if (categoryId && classification.path) {
+        ruleCategory = {
+          category_id: categoryId,
+          category_name: classification.path,
+          confidence: Number(classification.confidence) || 0,
+          precise: classification.reason === 'high_precision_product_signal',
+        };
+      }
+    } catch (error) {
+      console.warn('[Product Suggestions] Классификатор категорий недоступен:', error instanceof Error ? error.message : error);
+    }
+    if (ruleCategory?.precise) {
+      return res.json({ ...ruleCategory, candidates: ruleCandidates, source: 'rules' });
+    }
+    if (req.body?.rules_only === true) {
+      return res.json({ ...(ruleCategory || { category_id: null, category_name: '' }), candidates: ruleCandidates, source: 'rules' });
+    }
+  }
+
   try {
     const suggestion = await requestTokenPlanSuggestion(readTokenPlanKey(), action, {
       title: title.trim(), description, specifications: action === 'description-proofread' ? [] : safeSpecifications,
     }, STRICT_ALLOWED_CATEGORIES);
-    if (action === 'category') return res.json({ category_id: resolveCategoryId(suggestion), category_name: suggestion, source: 'tokenplan' });
+    if (action === 'category') {
+      const categoryId = resolveCategoryId(suggestion);
+      if (!categoryId && ruleCategory) return res.json({ ...ruleCategory, source: 'rules' });
+      return res.json({ category_id: categoryId, category_name: suggestion, source: 'tokenplan' });
+    }
     const improved = cleanProductDescription(cleanBannedWordsAndPhrases(suggestion));
     if (!improved.trim()) throw new Error('TokenPlan вернул пустой результат.');
     return res.json({ [action === 'description-proofread' ? 'description' : action]: improved, source: 'tokenplan' });
   } catch (error) {
+    if (action === 'category' && ruleCategory) return res.json({ ...ruleCategory, source: 'rules' });
     return res.status(503).json({ error: error instanceof Error ? error.message : 'Не удалось получить ответ TokenPlan.' });
   }
 });
@@ -5082,6 +5137,17 @@ app.post('/api/add-product', (req, res, next) => {
     if (raw_html_text.length > MAX_IMPORT_HTML_LENGTH) {
       return res.status(400).json({ status: 'error', message: 'Код страницы слишком большой: максимум 2 000 000 символов.' });
     }
+    if (automatic_ai === true) {
+      const existingImport = findImportedProductBySourceLink(original_link);
+      if (existingImport) {
+        return res.json({
+          status: 'success',
+          duplicate: true,
+          message: `Этот товар уже импортирован (ID ${existingImport.id}, статус: ${existingImport.status}). Новый черновик не создан.`,
+          product: existingImport,
+        });
+      }
+    }
     const fullRawText = raw_html_text.trim() || raw_text.trim().slice(0, MAX_IMPORT_TEXT_LENGTH);
     const structuredMedia = extractStructuredFromHtmlOrJson(fullRawText);
     let sourceCategoryPath = '';
@@ -5338,15 +5404,32 @@ app.post('/api/add-product', (req, res, next) => {
       { ...structuredMedia, specifications: specificationsToProcess },
       false,
     );
-    // Never persist the marketplace category as an automatic fallback: 1688 categories
-    // are frequently wrong and were the source of stove/UPS misclassification.
-    finalCategory = factualImportCategory || trustedLocalCategory?.path || normalizeSubcategoryName(
-      finalCategory,
-      finalTitle,
-    );
-    if (!factualImportCategory && !trustedLocalCategory) {
-      finalCategory = '';
+    let serverClassifiedCategory = '';
+    let serverSignalCategory = '';
+    if (!trustedLocalCategory) {
+      try {
+        const classification = await runPythonCategoryClassifier({
+          title: finalTitle || effectiveTitle,
+          description: `${finalDesc} ${structuredMedia.rawSnippetForAi || ''}`.slice(0, 12000),
+          category_hint: structuredMedia.categoryHint || '',
+          specifications: specificationsToProcess,
+        });
+        if (classification.status === 'classified' && classification.confidence && classification.confidence >= 0.72) {
+          serverClassifiedCategory = classification.path || '';
+          // Title/specification product signals are more precise than the
+          // description-wide regex in resolveImportSubcategory.
+          if (classification.reason === 'high_precision_product_signal') serverSignalCategory = serverClassifiedCategory;
+        }
+      } catch (error) {
+        console.warn('[Category Classifier] Локальная классификация недоступна:', error instanceof Error ? error.message : error);
+      }
     }
+    // Marketplace categories are never used as automatic fallback.
+    finalCategory = trustedLocalCategory?.path
+      || serverSignalCategory
+      || factualImportCategory
+      || serverClassifiedCategory
+      || '';
     if (requestedCategoryName && (typeof requestedCategoryName !== 'string' || !STRICT_ALLOWED_CATEGORIES.includes(requestedCategoryName))) {
       return res.status(400).json({ error: 'Укажите точное название существующей подкатегории.' });
     }
@@ -6884,41 +6967,57 @@ function getDefaultSomonAttributes(
   return { autoservice: `const:${serviceKey}` };
 }
 
+interface ResolvedSomonAttributes {
+  /** slug -> final value written into the feed (enum key or text). */
+  values: Record<string, string>;
+  /** Required Somon features that still have no valid value. */
+  missing: string[];
+}
+
 function resolveSomonAttributes(
   rubricId: string,
   categoryConfig: { attributes?: unknown } | undefined,
   title: string,
   description: string,
   specifications: Record<string, string>,
-): Record<string, unknown> {
+  variantSizes: string[] = [],
+): ResolvedSomonAttributes {
   const configured = categoryConfig?.attributes && typeof categoryConfig.attributes === 'object' && !Array.isArray(categoryConfig.attributes)
     ? categoryConfig.attributes as Record<string, unknown>
     : {};
   const defaults = getDefaultSomonAttributes(rubricId, title, description, specifications);
-  const required = SOMON_REQUIRED_ATTRIBUTES[rubricId]?.required || [];
-  const text = `${title} ${description} ${Object.entries(specifications).flat().join(' ')}`.toLocaleLowerCase('ru');
-  const genericDefaults = Object.fromEntries(required.flatMap((slug) => {
-    if (slug === 'sostoyanie' || slug === 'sostoyanie-teh') return [[slug, 'const:2']];
-    if (slug === 'tip') return [[slug, `const:${/беспровод|wireless|bluetooth|wi-fi|wifi/i.test(text) ? '20' : '10'}`]];
-    return [];
-  }));
-  const attributes = { ...genericDefaults, ...defaults };
+  // Admin config wins over built-in defaults. The resolver validates every
+  // value against the official enum keys and fills the rest from product facts,
+  // so a product never silently drops out of the feed (Somon deactivates it then).
+  const sources: Record<string, unknown> = { ...defaults };
   for (const [slug, source] of Object.entries(configured)) {
-    if (typeof source !== 'string') continue;
-    if (source.startsWith('spec:')) {
-      const specValue = findSomonSpecificationValue(specifications, source.slice('spec:'.length).trim());
-      if (!specValue) continue;
-    }
-    attributes[slug] = source;
+    if (typeof source === 'string' && source.trim()) sources[slug] = source;
   }
-  // Never allow a saved legacy config to remove an official required field.
-  if (rubricId === '155' && typeof attributes.autoservice !== 'string') {
-    attributes.autoservice = defaults.autoservice;
+  const resolution = resolveSomonAttributeValues({
+    rubricId,
+    title,
+    description,
+    specifications,
+    variantSizes,
+    configured: sources,
+  });
+  const values = { ...resolution.values };
+  const knownSlugs = new Set(getSomonRubricFeatures(rubricId).map((feature) => feature.slug));
+  // Legacy/custom fields that are not part of the rubric guide (e.g. condition).
+  for (const [slug, source] of Object.entries(sources)) {
+    if (knownSlugs.has(slug) || values[slug] || typeof source !== 'string') continue;
+    const value = source.startsWith('const:')
+      ? source.slice('const:'.length).trim()
+      : source.startsWith('spec:') ? findSomonSpecificationValue(specifications, source.slice('spec:'.length).trim()) : '';
+    if (value) values[slug] = value;
   }
-  if (required.includes('tip') && typeof attributes.tip !== 'string') {
-    attributes.tip = genericDefaults.tip || 'const:10';
-  }
-  return Object.keys(attributes).length ? attributes : { sostoyanie: 'const:2' };
+  const required = new Set([...(SOMON_REQUIRED_ATTRIBUTES[rubricId]?.required || []), ...getSomonRequiredSlugs(rubricId)]);
+  const missing = [...required].filter((slug) => !String(values[slug] || '').trim());
+  return { values, missing };
+}
+
+function splitSomonVariantSizes(value: string | null | undefined): string[] {
+  return String(value || '').split(',').map((size) => size.trim()).filter(Boolean);
 }
 
 function normalizeSomonSpecificationName(value: string): string {
@@ -7020,39 +7119,45 @@ app.get('/api/admin/somon/feed-report', requireAdmin, (_req, res) => {
     const rows = db.prepare(`
       SELECT p.id, p.title, p.description, p.specifications, p.category_id, p.main_image, p.images,
              MIN(CASE WHEN v.price_tjs > 0 THEN v.price_tjs END) AS price_tjs,
-             GROUP_CONCAT(DISTINCT NULLIF(v.image_url, '')) AS variant_images
+             GROUP_CONCAT(DISTINCT NULLIF(v.image_url, '')) AS variant_images,
+             GROUP_CONCAT(DISTINCT NULLIF(v.size, '')) AS variant_sizes
       FROM products p
       LEFT JOIN product_variants v ON v.product_id = p.id
       WHERE p.status = 'active'
       GROUP BY p.id
     `).all() as Array<{
       id: number; title: string; description: string | null; specifications: string | null; category_id: number | null; main_image: string | null;
-      images: string | null; price_tjs: number | null; variant_images: string | null;
+      images: string | null; price_tjs: number | null; variant_images: string | null; variant_sizes: string | null;
     }>;
     const reasons = { no_category: 0, no_price: 0, no_rubric: 0, missing_required_attributes: 0, invalid_title: 0, no_images: 0, invalid_images: 0 };
+    const skippedProducts: Array<{ id: number; title: string; reason: keyof typeof reasons; rubric_id?: string; missing?: string[] }> = [];
+    const skip = (product: { id: number; title: string }, reason: keyof typeof reasons, extra: { rubric_id?: string; missing?: string[] } = {}) => {
+      reasons[reason]++;
+      skippedProducts.push({ id: product.id, title: product.title, reason, ...extra });
+    };
     let publishable = 0;
     for (const product of rows) {
-      if (!product.category_id) { reasons.no_category++; continue; }
-      if (!Number.isFinite(product.price_tjs) || Number(product.price_tjs) <= 0) { reasons.no_price++; continue; }
+      if (!product.category_id) { skip(product, 'no_category'); continue; }
+      if (!Number.isFinite(product.price_tjs) || Number(product.price_tjs) <= 0) { skip(product, 'no_price'); continue; }
       const rubricId = getSomonRubricId(product.category_id);
-      if (!rubricId) { reasons.no_rubric++; continue; }
-      const required = SOMON_REQUIRED_ATTRIBUTES[String(rubricId)]?.required || [];
+      if (!rubricId) { skip(product, 'no_rubric'); continue; }
       const attributes = resolveSomonAttributes(
         String(rubricId),
         storedConfig[String(product.category_id)],
         product.title,
         String(product.description || ''),
         parseSomonSpecifications(product.specifications),
+        splitSomonVariantSizes(product.variant_sizes),
       );
-      if (required.some((slug) => typeof attributes[slug] !== 'string' || !String(attributes[slug]).trim())) {
-        reasons.missing_required_attributes++;
+      if (attributes.missing.length) {
+        skip(product, 'missing_required_attributes', { rubric_id: String(rubricId), missing: attributes.missing });
         continue;
       }
-      if (!cleanSomonTitle(product.title)) { reasons.invalid_title++; continue; }
+      if (!cleanSomonTitle(product.title)) { skip(product, 'invalid_title'); continue; }
       const allImages = getPublicProductImageUrls(product.id, product.main_image, product.images,
         product.variant_images ? product.variant_images.split(',') : [], 32);
       const validImages = allImages.filter(isSomonImageUrl).slice(0, 16);
-      if (!validImages.length) { reasons.no_images++; continue; }
+      if (!validImages.length) { skip(product, 'no_images'); continue; }
       reasons.invalid_images += allImages.length - validImages.length;
       publishable++;
     }
@@ -7061,6 +7166,7 @@ app.get('/api/admin/somon/feed-report', requireAdmin, (_req, res) => {
       guide_snapshot: '/business-xml-guide/',
       city_id: cityId, district_id: null,
       total_active: rows.length, publishable, skipped: rows.length - publishable, reasons,
+      skipped_products: skippedProducts.slice(0, 200),
       constraints: { title_max_length: 70, max_images: 16, image_extensions: ['.jpg', '.jpeg', '.png'], integer_price: true },
     });
   } catch (error) {
@@ -7116,57 +7222,42 @@ app.get('/somon-feed.xml', (_req, res) => {
       variant_sizes: string | null;
     }>;
 
+    const somonPhone = String(getSetting('whatsapp_phone', '992444431')).replace(/\D/g, '');
     const items: string[] = [];
     for (const product of products) {
       if (!product.category_id || !Number.isFinite(product.price_tjs) || Number(product.price_tjs) <= 0) continue;
       const specifications = parseSomonSpecifications(product.specifications);
       const categoryConfig = storedConfig[String(product.category_id)];
       const rubricId = String(getSomonRubricId(product.category_id) ?? '');
+      if (!/^\d+$/.test(rubricId) || !somonCategoryById.has(Number(rubricId))) continue;
       const attributes = resolveSomonAttributes(
         rubricId,
         categoryConfig,
         product.title,
         String(product.description || ''),
         specifications,
+        splitSomonVariantSizes(product.variant_sizes),
       );
-      const requiredAttributes = SOMON_REQUIRED_ATTRIBUTES[rubricId]?.required || [];
-      if (!/^\d+$/.test(rubricId) || !somonCategoryById.has(Number(rubricId)) || !Object.keys(attributes).length) continue;
-      if (requiredAttributes.some((slug) => typeof attributes[slug] !== 'string' || !String(attributes[slug]).trim())) continue;
+      if (attributes.missing.length) continue;
 
       const xmlAttributes: string[] = [];
       const xmlFields: string[] = [];
-      let hasAllAttributeValues = true;
-      for (const [slug, source] of Object.entries(attributes)) {
-        if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(slug) || typeof source !== 'string') {
-          hasAllAttributeValues = false;
-          break;
-        }
-        let value = '';
-        if (source.startsWith('const:')) {
-          value = source.slice('const:'.length).trim();
-        } else if (source.startsWith('spec:')) {
-          const specName = source.slice('spec:'.length).trim();
-          value = findSomonSpecificationValue(specifications, specName);
-        }
-        if (!value) {
-          hasAllAttributeValues = false;
-          break;
-        }
+      for (const [slug, value] of Object.entries(attributes.values)) {
+        if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(slug) || !value) continue;
         if (slug === 'condition') {
           xmlFields.push(`<condition>${escapeXml(value)}</condition>`);
         } else {
           xmlAttributes.push(`<${slug}>${escapeXml(value)}</${slug}>`);
         }
       }
-      if (!hasAllAttributeValues) continue;
 
       const title = cleanSomonTitle(product.title);
       if (!title) continue;
       const sourceDescription = String(product.description || product.title);
       const description = cleanProductDescription(sourceDescription)
-        .replace(/Ключевые слова для поиска:[\\s\\S]*$/i, '')
+        .replace(/Ключевые слова для поиска:[\s\S]*$/i, '')
         .replace(/<[^>]*>/g, ' ')
-        .replace(/\\s+/g, ' ')
+        .replace(/\s+/g, ' ')
         .trim()
         .slice(0, 5000) || title;
       const images = getPublicProductImageUrls(
@@ -7190,7 +7281,7 @@ app.get('/somon-feed.xml', (_req, res) => {
       <description>${escapeXml(description)}</description>
       <price>${Math.max(0, Math.round(Number(product.price_tjs)))}</price>
       <phone_hide>0</phone_hide>
-      <whatsapp>${escapeXml(String(getSetting('whatsapp_phone', '992444431')).replace(/\\D/g, ''))}</whatsapp>
+      <whatsapp>${escapeXml(somonPhone)}</whatsapp>
       <negotiable_price>0</negotiable_price>
       <exchange>0</exchange>
       <delivery>${delivery}</delivery>
@@ -7198,7 +7289,7 @@ app.get('/somon-feed.xml', (_req, res) => {
       <attrs>${xmlAttributes.join('')}</attrs>
       <geometry></geometry>
       <title>${escapeXml(title)}</title>
-      <chosen_phone>${escapeXml(String(getSetting('whatsapp_phone', '+992038444431')).replace(/\\D/g, ''))}</chosen_phone>
+      <chosen_phone>${escapeXml(somonPhone)}</chosen_phone>
 `;
       const payloadHash = crypto.createHash('sha256').update(itemPayload).digest('hex');
       const previous = getSomonFeedState.get(product.id) as { payload_hash: string; last_update: string } | undefined;
@@ -7518,7 +7609,8 @@ app.get('/sitemap-products-:page.xml', (req, res) => {
       )
         .map((image) => `<image:image><image:loc>${escapeXml(image)}</image:loc></image:image>`)
         .join('');
-      return `<url><loc>${escapeXml(getPublicProductUrl(product.id, product.title))}</loc>${imageEntries}</url>`;
+      // Sitemap URLs must be RFC 3986 encoded; this matches the canonical href crawlers land on.
+      return `<url><loc>${escapeXml(new URL(getPublicProductUrl(product.id, product.title)).href)}</loc>${imageEntries}</url>`;
     }).join('');
     const homeEntry = page === 1 ? `<url><loc>${escapeXml(`${seoSiteUrl}/`)}</loc></url>` : '';
     const catalogEntry = `<url><loc>${escapeXml(`${seoSiteUrl}/catalog/${page}`)}</loc></url>`;
@@ -7656,12 +7748,13 @@ app.get('/product/:id/:slug?', (req, res, next) => {
     const product = db.prepare(`
       SELECT p.id, p.title, p.description, p.base_sku, p.brand, p.manufacturer, p.gtin, p.mpn, p.status, p.delivery_type,
              p.main_image, p.images, p.specifications, p.discount_percent,
-             c.name AS category_name
+             p.category_id, c.name AS category_name
       FROM products p
       LEFT JOIN categories c ON c.id = p.category_id
       WHERE p.id = ? AND p.status = 'active'
     `).get(productId) as {
       id: number;
+      category_id: number | null;
       title: string;
       description: string | null;
       base_sku: string;
@@ -7907,6 +8000,18 @@ app.get('/product/:id/:slug?', (req, res, next) => {
     const reviewMarkup = approvedReviews.map((review) => `<article class="review"><strong>${escapeHtml(review.customer_name)}</strong><span aria-label="Rating ${review.rating} out of 5">${String.fromCharCode(9733).repeat(review.rating)}${String.fromCharCode(9734).repeat(5 - review.rating)}</span><p>${escapeHtml(review.review_text)}</p></article>`).join('');
     const reviewFormHtml = `<form id="review-form" class="review-form"><label>&#1042;&#1072;&#1096;&#1077; &#1080;&#1084;&#1103;<input name="name" minlength="2" maxlength="80" required></label><label>&#1054;&#1094;&#1077;&#1085;&#1082;&#1072;<select name="rating">${[5,4,3,2,1].map((rating) => `<option value="${rating}">${rating} / 5</option>`).join('')}</select></label><label>&#1054;&#1090;&#1079;&#1099;&#1074;<textarea name="review" minlength="10" maxlength="3000" required></textarea></label><button type="submit">&#1054;&#1090;&#1087;&#1088;&#1072;&#1074;&#1080;&#1090;&#1100; &#1085;&#1072; &#1087;&#1088;&#1086;&#1074;&#1077;&#1088;&#1082;&#1091;</button><div id="review-notice" class="notice" role="status"></div></form>`;
     const safeProductData = JSON.stringify(structuredData).replace(/</g, '\\u003c');
+    // Internal links to sibling products let crawlers discover the catalog
+    // from every product page instead of relying on the sitemap alone.
+    const relatedSeoProducts = db.prepare(`
+      SELECT id, title FROM products
+      WHERE status = 'active' AND id != ?
+      ORDER BY CASE WHEN category_id = ? THEN 0 ELSE 1 END, id DESC
+      LIMIT 12
+    `).all(product.id, product.category_id ?? -1) as Array<{ id: number; title: string }>;
+    const relatedHtml = relatedSeoProducts
+      .filter((item) => item.title)
+      .map((item) => `<li><a href="${escapeHtml(getPublicProductUrl(item.id, item.title))}">${escapeHtml(item.title)}</a></li>`)
+      .join('');
     const safeBreadcrumbData = JSON.stringify(breadcrumbData).replace(/</g, '\\u003c');
     res.set('Cache-Control', 'public, max-age=300');
     return res.type('html').send(`<!doctype html>
@@ -7934,7 +8039,8 @@ ${variantsHtml ? `<h2>Варианты</h2><ul class="specs">${variantsHtml}</ul
 <p><a href="/catalog/1">Каталог товаров M.Savdo</a></p></section></article>
 <section class="reviews"><h2>&#1054;&#1090;&#1079;&#1099;&#1074;&#1099; &#1087;&#1086;&#1082;&#1091;&#1087;&#1072;&#1090;&#1077;&#1083;&#1077;&#1081;</h2><p>&#1054;&#1090;&#1079;&#1099;&#1074;&#1099; &#1087;&#1091;&#1073;&#1083;&#1080;&#1082;&#1091;&#1102;&#1090;&#1089;&#1103; &#1087;&#1086;&#1089;&#1083;&#1077; &#1087;&#1088;&#1086;&#1074;&#1077;&#1088;&#1082;&#1080;.</p>${reviewMarkup || '<p>&#1055;&#1086;&#1082;&#1072; &#1085;&#1077;&#1090; &#1086;&#1090;&#1079;&#1099;&#1074;&#1086;&#1074;.</p>'}${reviewFormHtml}</section>
 <script>document.getElementById('review-form').addEventListener('submit',async(event)=>{event.preventDefault();const form=event.currentTarget;const notice=document.getElementById('review-notice');const button=form.querySelector('button');button.disabled=true;notice.textContent='Sending…';try{const response=await fetch('/api/products/${product.id}/reviews',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.fromEntries(new FormData(form)))});const data=await response.json();if(!response.ok)throw new Error(data.error||'Could not submit review');notice.textContent=data.message;form.reset()}catch(error){notice.textContent=error.message||'Submission failed'}finally{button.disabled=false}})</script>
-${galleryHtml ? `<section class="more-images"><h2>Фотографии товара</h2><div class="gallery">${galleryHtml}</div></section>` : ''}</main></body></html>`);
+${galleryHtml ? `<section class="more-images"><h2>Фотографии товара</h2><div class="gallery">${galleryHtml}</div></section>` : ''}
+${relatedHtml ? `<section class="reviews"><h2>Похожие товары</h2><ul class="specs">${relatedHtml}</ul></section>` : ''}</main></body></html>`);
   } catch (error) {
     console.error('[SEO Product Page] Не удалось сформировать страницу товара:', error);
     return res.status(500).type('text/plain').send('Не удалось загрузить страницу товара');

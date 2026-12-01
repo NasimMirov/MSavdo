@@ -1,11 +1,7 @@
 const DEFAULT_SERVER_URL = "https://api.msavdo.shop";
+// Only 1688 is supported: Pinduoduo and Taobao have no usable web checkout for our buyers.
 const MARKETPLACE_DOMAINS = [
-  "1688.com",
-  "yangkeduo.com",
-  "pinduoduo.com",
-  "taobao.com",
-  "tmall.com",
-  "alibaba.com"
+  "1688.com"
 ];
 
 function normalizeServerBase(rawUrl) {
@@ -123,7 +119,7 @@ async function handleImportProduct(payload, sender) {
     && typeof sender.url === "string"
     && sender.url.startsWith(chrome.runtime.getURL(""));
   if ((!sender.tab && !fromExtensionPage) || !isMarketplacePage(sourceUrl)) {
-    return { success: false, error: "Импорт разрешён только со страниц поддерживаемых маркетплейсов." };
+    return { success: false, error: "Импорт разрешён только со страниц товаров 1688.com." };
   }
   const rawText = typeof payload?.raw_text === "string"
     ? payload.raw_text
@@ -260,6 +256,15 @@ async function handleImportProduct(payload, sender) {
     }
 
     const data = await response.json();
+    if (response.ok && data.status === "success" && data.duplicate === true && Number.isSafeInteger(data.product?.id)) {
+      return {
+        success: true,
+        duplicate: true,
+        product: data.product,
+        automatic_ai: { status: "unavailable", message: "" },
+        message: data.message || `Этот товар уже импортирован (ID ${data.product.id}).`
+      };
+    }
     if (!response.ok || data.status !== "success") {
       return {
         success: false,
@@ -298,23 +303,39 @@ async function handleImportProduct(payload, sender) {
   }
 }
 
+const OLLAMA_BASE_URL = "http://127.0.0.1:11434";
+const OLLAMA_EMBED_BATCH_SIZE = 64;
+
+function ollamaHttpError(status, label) {
+  if (status === 403) {
+    return new Error(`${label}: Ollama отклонил запрос расширения (HTTP 403). Задайте переменную окружения OLLAMA_ORIGINS=chrome-extension://*,https://msavdo.shop,https://www.msavdo.shop и перезапустите Ollama.`);
+  }
+  if (status === 404) return new Error(`${label}: модель не найдена в Ollama (HTTP 404). Выполните ollama pull nomic-embed-text и ollama pull gemma4:e4b.`);
+  return new Error(`${label}: Ollama HTTP ${status}`);
+}
+
 async function embedLocalText(texts) {
   if (!Array.isArray(texts) || texts.length === 0 || texts.length > 500) throw new Error("Некорректный запрос локального классификатора.");
-  const response = await fetch("http://127.0.0.1:11434/api/embed", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ model: "nomic-embed-text", input: texts.map((text) => String(text).slice(0, 1000)) }),
-    signal: AbortSignal.timeout(30000),
-  });
-  if (!response.ok) throw new Error(`Ollama HTTP ${response.status}`);
-  const data = await response.json();
-  if (!Array.isArray(data.embeddings) || data.embeddings.length !== texts.length) throw new Error("Ollama вернул неполные embeddings.");
-  return data.embeddings;
+  const embeddings = [];
+  for (let offset = 0; offset < texts.length; offset += OLLAMA_EMBED_BATCH_SIZE) {
+    const batch = texts.slice(offset, offset + OLLAMA_EMBED_BATCH_SIZE);
+    const response = await fetch(`${OLLAMA_BASE_URL}/api/embed`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "nomic-embed-text", input: batch.map((text) => String(text).slice(0, 2000)), keep_alive: "30m" }),
+      signal: AbortSignal.timeout(90000),
+    });
+    if (!response.ok) throw ollamaHttpError(response.status, "Embeddings");
+    const data = await response.json();
+    if (!Array.isArray(data.embeddings) || data.embeddings.length !== batch.length) throw new Error("Ollama вернул неполные embeddings.");
+    embeddings.push(...data.embeddings);
+  }
+  return embeddings;
 }
 
 async function rerankLocalCategory(input) {
   if (!input || typeof input.prompt !== "string" || input.prompt.length > 30000) throw new Error("Некорректный запрос reranker.");
-  const response = await fetch("http://127.0.0.1:11434/api/generate", {
+  const response = await fetch(`${OLLAMA_BASE_URL}/api/generate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -323,14 +344,34 @@ async function rerankLocalCategory(input) {
       stream: false,
       think: false,
       format: "json",
+      keep_alive: "30m",
       options: { temperature: 0, num_predict: 120 },
     }),
-    signal: AbortSignal.timeout(60000),
+    signal: AbortSignal.timeout(120000),
   });
-  if (!response.ok) throw new Error(`Ollama reranker HTTP ${response.status}`);
+  if (!response.ok) throw ollamaHttpError(response.status, "Reranker");
   const data = await response.json();
   if (typeof data.response !== "string") throw new Error("Ollama reranker вернул пустой ответ.");
   return { response: data.response };
+}
+
+const LOCAL_AI_MODELS = ["nomic-embed-text", "gemma4:e4b"];
+
+async function checkLocalAi() {
+  let response;
+  try {
+    response = await fetch(`${OLLAMA_BASE_URL}/api/tags`, { signal: AbortSignal.timeout(2500) });
+  } catch {
+    return { success: true, available: false, message: "Локальный ИИ: Ollama не запущен — категорию подберёт сервер." };
+  }
+  if (!response.ok) return { success: true, available: false, message: `Локальный ИИ: ${ollamaHttpError(response.status, "Ollama").message}` };
+  const data = await response.json().catch(() => null);
+  const names = Array.isArray(data?.models) ? data.models.map((model) => String(model?.name || "")) : [];
+  const missing = LOCAL_AI_MODELS.filter((model) => !names.some((name) => name === model || name === `${model}:latest`));
+  if (missing.length) {
+    return { success: true, available: false, message: `Локальный ИИ: нет моделей ${missing.join(", ")}. Выполните ${missing.map((model) => `ollama pull ${model}`).join(" и ")}.` };
+  }
+  return { success: true, available: true, message: "Локальный ИИ подключён (Ollama): категория подбирается на этом компьютере." };
 }
 
 async function handlePing(targetUrl) {
@@ -360,6 +401,14 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       ? embedLocalText(request.texts).then((embeddings) => ({ success: true, embeddings }))
       : rerankLocalCategory(request).then((result) => ({ success: true, ...result }));
     operation.then(sendResponse).catch((error) => sendResponse({ success: false, error: error.message }));
+    return true;
+  }
+  if (request.action === "checkLocalAi") {
+    if (!isPopup(sender)) {
+      sendResponse({ success: false, error: "Действие доступно только в окне расширения." });
+      return false;
+    }
+    checkLocalAi().then(sendResponse).catch((error) => sendResponse({ success: false, error: error.message }));
     return true;
   }
   if (["pairImportKey", "getImportSetup", "getImportStatus"].includes(request.action)) {
