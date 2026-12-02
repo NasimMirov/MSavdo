@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { CartItem, Product } from '../types';
-import { X, Trash2, Plus, Minus, Send, ShoppingBasket, ShieldAlert, Clock, Truck } from 'lucide-react';
+import { X, Trash2, Plus, Minus, Send, ShoppingBasket, ShieldCheck, Truck, Tag, ChevronDown, Info } from 'lucide-react';
 import { apiFetch } from '../api';
 import { useI18n } from '../i18n';
 import type { PromotionResult } from '../utils/promotions';
@@ -30,6 +30,37 @@ interface CartDrawerProps {
   whatsappPhone?: string;
 }
 
+function pluralIndexRu(n: number) {
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return 0;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return 1;
+  return 2;
+}
+
+const CUSTOMER_STORAGE_KEY = 'msavdo.customer';
+type SavedCustomer = { name: string; phone: string; address: string };
+
+function readSavedCustomer(): SavedCustomer {
+  const empty = { name: '', phone: '', address: '' };
+  try {
+    const raw = JSON.parse(localStorage.getItem(CUSTOMER_STORAGE_KEY) || 'null');
+    if (!raw || typeof raw !== 'object') return empty;
+    const pick = (value: unknown, max: number) => (typeof value === 'string' ? value.slice(0, max) : '');
+    return { name: pick(raw.name, 80), phone: pick(raw.phone, 24), address: pick(raw.address, 200) };
+  } catch {
+    return empty;
+  }
+}
+
+function saveCustomer(customer: SavedCustomer) {
+  try {
+    localStorage.setItem(CUSTOMER_STORAGE_KEY, JSON.stringify(customer));
+  } catch {
+    // Private mode or full storage: the order still goes through.
+  }
+}
+
 export const CartDrawer: React.FC<CartDrawerProps> = ({
   isOpen,
   onClose,
@@ -47,10 +78,12 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
 }) => {
   const { t, language } = useI18n();
   const [agreedWithRules, setAgreedWithRules] = useState(false);
-  const [showPreOrderModal, setShowPreOrderModal] = useState(false);
-  const [customerName, setCustomerName] = useState('');
-  const [customerPhone, setCustomerPhone] = useState('');
-  const [customerAddress, setCustomerAddress] = useState('');
+  // Repeat customers should not retype their contacts: keep them on this device only.
+  const [savedCustomer] = useState(readSavedCustomer);
+  const [customerName, setCustomerName] = useState(savedCustomer.name);
+  const [customerPhone, setCustomerPhone] = useState(savedCustomer.phone);
+  const [customerAddress, setCustomerAddress] = useState(savedCustomer.address);
+  const [promoOpen, setPromoOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const [phoneError, setPhoneError] = useState('');
@@ -212,15 +245,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
     && phoneDigits.length >= 7
     && phoneDigits.length <= 15;
 
-  const handleInitiateCheckout = () => {
-    if (!agreedWithRules || items.length === 0 || !validQuote || (promoCode.trim() && !validQuote.code_applied)) return;
-    setPhoneError('');
-    setSubmitError('');
-    setShowPreOrderModal(true);
-  };
-
   const executeCheckout = async () => {
-    if (submittingRef.current) return;
+    if (submittingRef.current || !agreedWithRules || items.length === 0) return;
     if (!validQuote) { setSubmitError('Дождитесь расчёта заказа.'); return; }
     if (!customerPhone.trim()) {
       setPhoneError(copy.phoneRequired);
@@ -313,7 +339,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
       submittingRef.current = false;
       setIsSubmitting(false);
     }
-    setShowPreOrderModal(false);
+    saveCustomer({ name: customerName.trim(), phone: customerPhone.trim(), address: customerAddress.trim() });
 
     const itemsText = confirmedQuote.items.map((item, index) => {
       const lineTotal = item.price_tjs * item.quantity;
@@ -349,51 +375,129 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
     window.location.href = waUrl;
   };
 
-  return (
-    <div className="fixed inset-0 z-50 overflow-hidden bg-slate-900/60 backdrop-blur-sm animate-fade-in">
-      <div className="absolute inset-y-0 right-0 max-w-full flex pl-3 sm:pl-10">
-        <div className="flex h-full w-screen max-w-md flex-col border-l border-slate-200 bg-white shadow-2xl">
-          
-          {/* Заголовок корзины */}
-          <div className="shrink-0 p-4 border-b border-slate-200 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <ShoppingBasket className="w-5 h-5 text-emerald-700" />
-              <h2 className="text-lg font-bold text-slate-900 font-heading">
-                {t('cartTitle')}
-              </h2>
-              <span className="text-xs text-slate-500 font-mono">({items.length})</span>
-            </div>
-            <button
-              onClick={onClose}
-              disabled={isSubmitting}
-              className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg transition-colors"
-              aria-label={t('close')}
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
+  const extra = {
+    ru: {
+      contactTitle: 'Куда прислать подтверждение',
+      contactHint: 'Сохраним на этом устройстве, чтобы в следующий раз не вводить снова.',
+      promoToggle: 'Есть промокод?',
+      promoLabel: 'Промокод',
+      promoInvalid: 'Промокод недействителен или условия не выполнены.',
+      offers: 'Действующие акции',
+      offersError: 'Не удалось загрузить акции',
+      regular: 'Без скидок',
+      productDiscount: 'Скидка на товары',
+      calculating: 'Считаем итоговую сумму…',
+      agreeStart: 'Согласен с ',
+      agreeRules: 'правилами M.Savdo',
+      agreeTail: hasPreOrderItems ? ' и сроком доставки 12–35 дней (возврат — на карту плательщика).' : ' (возврат — на карту плательщика).',
+      deliveryNote: 'Товар везут наши карго-партнёры из Китая. Редкие задержки возможны по причинам, не зависящим от M.Savdo.',
+      steps: 'Нажмите кнопку — заказ сохранится, и откроется WhatsApp с готовым сообщением менеджеру.',
+      items: (n: number) => `${n} ${['товар', 'товара', 'товаров'][pluralIndexRu(n)]}`,
+    },
+    tg: {
+      contactTitle: 'Тасдиқро ба куҷо фиристем',
+      contactHint: 'Дар ҳамин дастгоҳ нигоҳ медорем, то бори дигар аз нав ворид накунед.',
+      promoToggle: 'Рамзи тахфиф доред?',
+      promoLabel: 'Рамзи тахфиф',
+      promoInvalid: 'Рамз нодуруст аст ё шартҳо иҷро нашудаанд.',
+      offers: 'Аксияҳои амалкунанда',
+      offersError: 'Аксияҳо бор нашуданд',
+      regular: 'Бе тахфиф',
+      productDiscount: 'Тахфифи молҳо',
+      calculating: 'Маблағи ниҳоӣ ҳисоб мешавад…',
+      agreeStart: 'Ман бо ',
+      agreeRules: 'қоидаҳои M.Savdo',
+      agreeTail: hasPreOrderItems ? ' ва муҳлати расонидани 12–35 рӯз розӣ ҳастам (баргардонидан — ба корти пардохткунанда).' : ' розӣ ҳастам (баргардонидан — ба корти пардохткунанда).',
+      deliveryNote: 'Молро ширкатҳои каргои ҳамкор аз Чин меоранд. Таъхири кам бо сабабҳои ба M.Savdo вобаста набуда имконпазир аст.',
+      steps: 'Тугмаро пахш кунед — фармоиш сабт мешавад ва WhatsApp бо паёми тайёр ба менеҷер кушода мешавад.',
+      items: (n: number) => `${n} мол`,
+    },
+    en: {
+      contactTitle: 'Where to send the confirmation',
+      contactHint: 'Saved on this device so you don’t have to type it again.',
+      promoToggle: 'Have a promo code?',
+      promoLabel: 'Promo code',
+      promoInvalid: 'The code is invalid or its conditions are not met.',
+      offers: 'Current offers',
+      offersError: 'Could not load offers',
+      regular: 'Regular total',
+      productDiscount: 'Product discount',
+      calculating: 'Calculating your total…',
+      agreeStart: 'I agree to the ',
+      agreeRules: 'M.Savdo rules',
+      agreeTail: hasPreOrderItems ? ' and the 12–35 day delivery time (refunds go to the paying card).' : ' (refunds go to the paying card).',
+      deliveryNote: 'Our cargo partners bring items from China. Rare delays can happen for reasons outside M.Savdo’s control.',
+      steps: 'Tap the button: your order is saved and WhatsApp opens with a ready message to the manager.',
+      items: (n: number) => `${n} ${n === 1 ? 'item' : 'items'}`,
+    },
+  }[language];
 
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-          {cartStorageError && <p role="alert" className="m-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs font-semibold text-amber-900">{t('cartStorageError')}</p>}
+  const promoInvalid = Boolean(validQuote && promoCode.trim() && !validQuote.code_applied);
+  const itemCount = items.reduce((sum, item) => sum + item.quantity, 0);
+  // The first unmet requirement is shown under the button, so it is never a mystery why it is disabled.
+  const blocker = quoteError
+    ? quoteError
+    : !validQuote
+      ? extra.calculating
+      : promoInvalid
+        ? extra.promoInvalid
+        : !customerPhone.trim()
+          ? copy.phoneRequired
+          : !isPhoneValid
+            ? copy.phoneInvalid
+            : !agreedWithRules
+              ? copy.agreeRequired
+              : '';
+  const fieldClass = 'w-full rounded-xl border border-slate-300 bg-white px-3.5 py-3 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-[#e2ac1c] focus:ring-2 focus:ring-[#f4c542]/40';
+
+  return (
+    <div className="anim-fade fixed inset-0 z-50 flex justify-end overflow-hidden bg-black/55 backdrop-blur-[2px]"
+      onClick={() => { if (!isSubmitting) onClose(); }}>
+      <aside role="dialog" aria-modal="true" aria-labelledby="cart-title" onClick={(event) => event.stopPropagation()}
+        className="glass-strong anim-sheet-right flex h-[100dvh] w-[min(100%,28rem)] flex-col shadow-[-24px_0_60px_-24px_rgba(0,0,0,0.6)] sm:border-l sm:border-[#f4c542]/40">
+
+        {/* Шапка корзины: чёрная полоса с жёлтым акцентом, как логотип */}
+        <header className="flex shrink-0 items-center justify-between gap-3 bg-black px-4 pb-3.5 pt-[max(0.875rem,env(safe-area-inset-top))] text-white">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#f4c542] text-black">
+              <ShoppingBasket className="h-5 w-5" />
+            </span>
+            <div className="min-w-0">
+              <h2 id="cart-title" className="truncate text-base font-extrabold leading-tight text-white">{t('cartTitle')}</h2>
+              <p className="text-xs text-[#f4c542]">{extra.items(itemCount)}</p>
+            </div>
+          </div>
+          <button type="button" onClick={onClose} disabled={isSubmitting} aria-label={t('close')}
+            className="rounded-full border border-white/20 p-2 text-white/80 transition hover:border-[#f4c542] hover:text-[#f4c542] disabled:opacity-40">
+            <X className="h-5 w-5" />
+          </button>
+        </header>
+
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          {cartStorageError && <p role="alert" className="m-4 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs font-semibold text-amber-900">{t('cartStorageError')}</p>}
           {removedItem && (
-            <div role="status" className="mx-4 mt-4 flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
+            <div role="status" className="anim-rise mx-4 mt-4 flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3 text-xs text-slate-700">
               <span className="min-w-0">{t('cartItemRemoved')} <strong className="break-words">{removedItem.title}</strong></span>
-              <button type="button" onClick={onRestoreItem} className="min-h-10 shrink-0 rounded-lg border border-emerald-700 px-3 font-bold text-emerald-700">{t('undo')}</button>
+              <button type="button" onClick={onRestoreItem} className="min-h-10 shrink-0 rounded-lg bg-black px-3 font-bold text-[#f4c542]">{t('undo')}</button>
             </div>
           )}
-          {/* Список товаров */}
-          <div className="p-4 space-y-4">
-            {items.length === 0 ? (
-              <div className="py-20 text-center text-slate-400 space-y-3">
-                <ShoppingBasket className="w-12 h-12 mx-auto text-slate-200" />
-                <p className="text-sm font-semibold text-slate-700">{t('cartEmpty')}</p>
-                <p className="text-xs text-slate-400 max-w-xs mx-auto">
-                  {t('cartEmptyHint')}
-                </p>
-              </div>
-            ) : (
-              <div className="divide-y divide-slate-100">
-                {items.map((item) => {
+
+          {items.length === 0 ? (
+            <div className="anim-rise flex flex-col items-center px-6 py-24 text-center">
+              <span className="flex h-20 w-20 items-center justify-center rounded-full bg-[#f4c542]/20 text-[#b98a0f]">
+                <ShoppingBasket className="h-10 w-10" />
+              </span>
+              <p className="mt-5 text-base font-bold text-slate-900">{t('cartEmpty')}</p>
+              <p className="mt-1.5 max-w-xs text-sm text-slate-500">{t('cartEmptyHint')}</p>
+              <button type="button" onClick={onClose}
+                className="mt-6 min-h-11 rounded-xl bg-black px-6 text-sm font-bold text-[#f4c542] transition hover:brightness-125">
+                {t('close')}
+              </button>
+            </div>
+          ) : (
+            <>
+              <ul className="space-y-2.5 p-4">
+                {items.map((item, index) => {
                   const productVariants = orderableVariants(products.find((product) => product.id === item.product_id)?.variants
                     || item.variants
                     || []);
@@ -403,323 +507,211 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   const displayColor = quoteItem?.color ?? item.color;
                   const displaySize = quoteItem?.size ?? item.size;
                   const variantChanged = Boolean(quoteItem && (quoteItem.color !== item.color || quoteItem.size !== item.size));
+                  const showColor = displayColor && displayColor !== 'Стандарт';
+                  const showSize = displaySize && displaySize !== 'One Size';
                   return (
-                  <div key={item.id} className="py-4 flex items-start gap-3">
-                    {item.image ? (
-                      <img src={item.image} alt={item.title} referrerPolicy="no-referrer"
-                        className="w-16 h-16 rounded-xl object-contain bg-white border border-slate-200 shrink-0" />
-                    ) : (
-                      <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-center text-[10px] text-slate-500">{t('noPhoto')}</div>
-                    )}
-                    <div className="flex-1 min-w-0">
-                      <div className="text-[10px] font-mono font-bold text-slate-400">
-                        {item.variant_sku}
-                      </div>
-                      <h4 className="text-xs font-bold text-slate-900 line-clamp-2 leading-snug">
-                        {item.title}
-                      </h4>
-
-                      {productVariants.length > 1 && (
-                        <label className="mt-2 block">
-                          <span className="sr-only">{copy.chooseVariant}</span>
-                          <select
-                            value={item.variant_sku}
-                            onChange={(event) => {
-                              const variant = productVariants.find((candidate) => candidate.variant_sku === event.target.value);
-                              if (variant) onAddVariant(item.id, variant);
-                            }}
-                            className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[10px] font-medium text-slate-700"
-                          >
-                            {productVariants.map((variant) => (
-                              <option key={variant.variant_sku} value={variant.variant_sku}>
-                                {[variant.color, variant.size].filter(Boolean).join(' / ')} · {variant.price_tjs} TJS
-                              </option>
-                            ))}
-                          </select>
-                          <span className="mt-1 block text-[9px] text-slate-400">{copy.addVariantHint}</span>
-                        </label>
+                    <li key={item.id} style={{ animationDelay: `${Math.min(index, 6) * 45}ms` }}
+                      className="anim-rise flex items-start gap-3 rounded-2xl border border-slate-200/80 bg-white/80 p-3 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+                      {item.image ? (
+                        <img src={item.image} alt={item.title} referrerPolicy="no-referrer" loading="lazy"
+                          className="h-20 w-20 shrink-0 rounded-xl border border-slate-100 bg-white object-contain" />
+                      ) : (
+                        <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-center text-[10px] text-slate-500">{t('noPhoto')}</div>
                       )}
-
-                      {/* Параметры варианта: Цвет и Размер */}
-                      <div className="flex items-center gap-2 text-[11px] text-slate-500 mt-1 font-medium">
-                        {displayColor && displayColor !== 'Стандарт' && (
-                          <span className="text-slate-700">{t('color')} <strong>{displayColor}</strong></span>
-                        )}
-                        {displayColor && displayColor !== 'Стандарт' && displaySize && displaySize !== 'One Size' && (
-                          <span className="text-slate-300">·</span>
-                        )}
-                        {displaySize && displaySize !== 'One Size' && (
-                          <span className="text-slate-700">{t('size')} <strong>{displaySize}</strong></span>
-                        )}
-                      </div>
-                      {variantChanged && <p role="status" className="mt-1 text-[11px] font-semibold text-amber-700">{t('cartVariantUpdated')}</p>}
-
-                      <div className="mt-1.5 flex items-baseline gap-2 font-mono">
-                        {currentOriginalPrice > currentPrice && (
-                          <span className="text-[10px] font-semibold text-slate-400 line-through">
-                            {currentOriginalPrice} TJS
-                          </span>
-                        )}
-                        <span className={`text-xs font-bold ${currentPrice < currentOriginalPrice ? 'product-sale-price' : 'text-emerald-800'}`}>
-                          {currentPrice} TJS
-                        </span>
-                      </div>
-                      {(quoteItem?.quantity_discount_percent || 0) > 0 && (
-                        <div className="mt-1 text-[10px] font-semibold text-emerald-700">
-                          Скидка {quoteItem?.quantity_discount_percent}% применена от {quoteItem?.quantity_discount_min} шт. этого варианта
-                        </div>
-                      )}
-
-                      {/* Управление количеством */}
-                      <div className="flex items-center justify-between mt-2.5">
-                        <div className="flex items-center border border-slate-200 rounded-lg bg-slate-50">
-                          <button
-                            onClick={() => onUpdateQuantity(item.id, -1)}
-                            className="flex h-10 w-10 items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-l transition-colors"
-                            aria-label={t('decreaseQuantity')}
-                          >
-                            <Minus className="w-3 h-3" />
-                          </button>
-                          <span className="px-3 text-xs font-mono font-semibold text-slate-800">
-                            {item.quantity}
-                          </span>
-                          <button
-                            onClick={() => onUpdateQuantity(item.id, 1)}
-                            disabled={item.quantity >= MAX_CART_QUANTITY}
-                            className="flex h-10 w-10 items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-r transition-colors disabled:opacity-40"
-                            aria-label={t('increaseQuantity')}
-                          >
-                            <Plus className="w-3 h-3" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-start justify-between gap-2">
+                          <h4 className="line-clamp-2 text-[13px] font-semibold leading-snug text-slate-900">{item.title}</h4>
+                          <button type="button" onClick={() => onRemoveItem(item.id)} aria-label={t('removeCartItem')}
+                            className="-mr-1 -mt-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition hover:bg-red-50 hover:text-red-600">
+                            <Trash2 className="h-4 w-4" />
                           </button>
                         </div>
 
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-mono font-bold text-slate-900">
-                            {currentPrice * item.quantity} TJS
-                          </span>
-                          <button
-                            onClick={() => onRemoveItem(item.id)}
-                            className="flex h-10 w-10 items-center justify-center text-slate-400 hover:text-red-600 transition-colors"
-                            aria-label={t('removeCartItem')}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                        {(showColor || showSize) && (
+                          <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11px] text-slate-500">
+                            {showColor && <span>{t('color')} <strong className="text-slate-700">{displayColor}</strong></span>}
+                            {showSize && <span>{t('size')} <strong className="text-slate-700">{displaySize}</strong></span>}
+                          </div>
+                        )}
+                        {variantChanged && <p role="status" className="mt-1 text-[11px] font-semibold text-amber-700">{t('cartVariantUpdated')}</p>}
+
+                        {productVariants.length > 1 && (
+                          <label className="mt-2 block">
+                            <span className="sr-only">{copy.chooseVariant}</span>
+                            <select
+                              value={item.variant_sku}
+                              onChange={(event) => {
+                                const variant = productVariants.find((candidate) => candidate.variant_sku === event.target.value);
+                                if (variant) onAddVariant(item.id, variant);
+                              }}
+                              title={copy.addVariantHint}
+                              className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700"
+                            >
+                              {productVariants.map((variant) => (
+                                <option key={variant.variant_sku} value={variant.variant_sku}>
+                                  {[variant.color, variant.size].filter(Boolean).join(' / ')} · {variant.price_tjs} TJS
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        )}
+
+                        {(quoteItem?.quantity_discount_percent || 0) > 0 && (
+                          <div className="mt-1 text-[11px] font-semibold text-emerald-700">
+                            −{quoteItem?.quantity_discount_percent}% · {quoteItem?.quantity_discount_min}+
+                          </div>
+                        )}
+
+                        <div className="mt-2 flex items-center justify-between gap-2">
+                          <div className="flex items-center rounded-full border border-slate-200 bg-slate-50">
+                            <button type="button" onClick={() => onUpdateQuantity(item.id, -1)} aria-label={t('decreaseQuantity')}
+                              className="flex h-9 w-9 items-center justify-center rounded-full text-slate-600 transition hover:bg-slate-200">
+                              <Minus className="h-3.5 w-3.5" />
+                            </button>
+                            <span className="min-w-6 text-center text-sm font-bold tabular-nums text-slate-900" aria-live="polite">{item.quantity}</span>
+                            <button type="button" onClick={() => onUpdateQuantity(item.id, 1)} disabled={item.quantity >= MAX_CART_QUANTITY} aria-label={t('increaseQuantity')}
+                              className="flex h-9 w-9 items-center justify-center rounded-full text-slate-600 transition hover:bg-slate-200 disabled:opacity-40">
+                              <Plus className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                          <div className="text-right leading-tight">
+                            {currentOriginalPrice > currentPrice && (
+                              <div className="text-[11px] text-slate-400 line-through tabular-nums">{currentOriginalPrice * item.quantity} TJS</div>
+                            )}
+                            <div className={`text-sm font-extrabold tabular-nums ${currentPrice < currentOriginalPrice ? 'product-sale-price' : 'text-slate-900 price-text'}`}>
+                              {currentPrice * item.quantity} TJS
+                            </div>
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  </div>
+                    </li>
                   );
                 })}
-              </div>
-            )}
-          </div>
+              </ul>
 
-          {/* Нижний блок с подтверждением и кнопкой WhatsApp */}
-          {items.length > 0 && (
-            <div className="cart-summary p-4 border-t border-slate-200 bg-slate-50 space-y-3">
-              {offers.length > 0 && <div className="rounded-lg bg-emerald-50 p-2 text-xs text-emerald-900">
-                <strong>{language === 'ru' ? 'Предложения' : language === 'tg' ? 'Пешниҳодҳо' : 'Offers'}</strong>
-                {offers.map((offer) => <div key={offer.id}>{offer.title}</div>)}
-              </div>}
-              {offersError && <p className="text-xs text-amber-700">{language === 'ru' ? 'Не удалось загрузить предложения' : language === 'tg' ? 'Пешниҳодҳо бор нашуданд' : 'Could not load offers'}</p>}
-              <label className="block text-xs font-semibold text-slate-700">
-                {language === 'ru' ? 'Промокод' : language === 'tg' ? 'Рамзи тахфиф' : 'Promo code'}
-                <input className="mt-1 w-full rounded-lg border p-2 text-sm" maxLength={40} value={promoCode} onChange={(event) => setPromoCode(event.target.value)} />
-              </label>
-              {quoteError && <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-red-700">
-                <span>{quoteError}</span>
-                <button type="button" onClick={() => setQuoteRetry((value) => value + 1)}
-                  className="min-h-10 rounded-lg border border-red-300 px-3 font-semibold">{t('retry')}</button>
-              </div>}
-              {validQuote && promoCode.trim() && !validQuote.code_applied && <p role="alert" className="text-xs text-red-700">{language === 'ru' ? 'Промокод недействителен или условия не выполнены.' : language === 'tg' ? 'Рамз нодуруст аст ё шартҳо иҷро нашудаанд.' : 'The code is invalid or its conditions are not met.'}</p>}
-              {validQuote && validQuote.original_subtotal > validQuote.total && (
-                <div className="flex justify-between text-xs text-slate-600">
-                  <span>{language === 'ru' ? 'Сумма без скидок' : language === 'tg' ? 'Маблағи бе тахфиф' : 'Regular total'}</span>
-                  <span className="line-through">{validQuote.original_subtotal} TJS</span>
+              <div className="space-y-4 px-4 pb-4">
+                {/* Акции и промокод: промокод свёрнут, чтобы не отвлекать */}
+                {offers.length > 0 && (
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50/90 p-3 text-xs text-emerald-900">
+                    <p className="font-bold">{extra.offers}</p>
+                    <ul className="mt-1 space-y-0.5">{offers.map((offer) => <li key={offer.id}>{offer.title}</li>)}</ul>
+                  </div>
+                )}
+                {offersError && <p className="text-xs text-amber-700">{extra.offersError}</p>}
+                <div>
+                  <button type="button" onClick={() => setPromoOpen((open) => !open)} aria-expanded={promoOpen || Boolean(promoCode)}
+                    className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 transition hover:text-slate-900">
+                    <Tag className="h-3.5 w-3.5" />{extra.promoToggle}
+                    <ChevronDown className={`h-3.5 w-3.5 transition ${promoOpen || promoCode ? 'rotate-180' : ''}`} />
+                  </button>
+                  {(promoOpen || promoCode) && (
+                    <label className="anim-rise mt-2 block">
+                      <span className="sr-only">{extra.promoLabel}</span>
+                      <input className={`${fieldClass} font-mono uppercase`} maxLength={40} value={promoCode} placeholder={extra.promoLabel}
+                        autoCapitalize="characters" onChange={(event) => setPromoCode(event.target.value)} />
+                    </label>
+                  )}
+                  {promoInvalid && <p role="alert" className="mt-1.5 text-xs font-medium text-red-700">{extra.promoInvalid}</p>}
                 </div>
-              )}
-              {validQuote && validQuote.product_discount > 0 && <div className="flex justify-between text-xs text-emerald-700"><span>{language === 'ru' ? 'Скидка на товары' : language === 'tg' ? 'Тахфифи молҳо' : 'Product discount'}</span><span>−{validQuote.product_discount} TJS</span></div>}
-              {validQuote?.applied.map((offer) => <div key={offer.id} className="flex justify-between text-xs text-emerald-700"><span>{offer.title}</span><span>−{offer.amount} TJS</span></div>)}
-              <div className="flex items-center justify-between text-base font-bold text-slate-900">
-                <span>{t('totalToPay')}</span>
-                <span className="text-2xl font-mono text-emerald-800 price-text">{totalSum === undefined ? '…' : `${totalSum} TJS`}</span>
-              </div>
 
-              {/* Авторитетный инфо-блок срока доставки */}
-              <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-center gap-2.5 text-xs text-slate-800">
-                <Truck className="w-4 h-4 text-amber-600 shrink-0" />
-                <span>
-                  <strong>{copy.deliveryTime}</strong>{' '}
-                  {hasPreOrderItems ? copy.preOrderTime : copy.stockTime}
-                </span>
-              </div>
+                {/* Контакты прямо в корзине: один шаг вместо модального окна */}
+                <section aria-labelledby="cart-contact" className="space-y-2 rounded-2xl border border-slate-200/80 bg-white/80 p-3.5">
+                  <h3 id="cart-contact" className="text-sm font-bold text-slate-900">{extra.contactTitle}</h3>
+                  <input type="tel" required inputMode="tel" autoComplete="tel" placeholder={copy.phonePlaceholder} aria-label={copy.phone}
+                    value={customerPhone}
+                    onFocus={() => { if (!customerPhone) setCustomerPhone('+992 '); }}
+                    onBlur={() => { if (customerPhone.trim() === '+992') setCustomerPhone(''); }}
+                    onChange={(event) => { setCustomerPhone(event.target.value); setPhoneError(''); }}
+                    className={`${fieldClass} font-mono ${phoneError ? 'border-red-400' : ''}`} />
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <input type="text" autoComplete="name" placeholder={copy.namePlaceholder} aria-label={copy.customer}
+                      value={customerName} maxLength={80} onChange={(event) => setCustomerName(event.target.value)} className={fieldClass} />
+                    <input type="text" autoComplete="street-address" placeholder={copy.addressPlaceholder} aria-label={copy.address}
+                      value={customerAddress} maxLength={200} onChange={(event) => setCustomerAddress(event.target.value)} className={fieldClass} />
+                  </div>
+                  {phoneError && <p role="alert" className="text-xs font-semibold text-red-600">{phoneError}</p>}
+                  <p className="text-[11px] text-slate-500">{extra.contactHint}</p>
+                </section>
 
-              {/* ОБЯЗАТЕЛЬНЫЙ ЧЕКБОКС: БЕЗ НЕГО ЗАКАЗ ЗАБЛОКИРОВАН */}
-              <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl space-y-2">
-                <label className="flex items-start gap-2.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={agreedWithRules}
-                    onChange={(e) => setAgreedWithRules(e.target.checked)}
-                    className="mt-0.5 w-4 h-4 text-emerald-600 border-slate-300 rounded focus:ring-emerald-500 cursor-pointer"
-                  />
-                  <span className="text-[11px] text-slate-800 leading-tight">
-                    {language === 'ru' ? 'Я ознакомлен и согласен с ' : language === 'tg' ? 'Ман бо ' : 'I have read and agree to the '}
-                    <button
-                      type="button"
-                      onClick={onOpenRules}
-                      className="text-emerald-700 underline font-semibold hover:text-emerald-800"
-                    >
-                      {language === 'ru' ? 'Правилами сервиса M.Savdo' : language === 'tg' ? 'Қоидаҳои M.Savdo' : 'M.Savdo service rules'}
+                <div className="flex items-start gap-2.5 rounded-2xl border border-[#f4c542]/60 bg-amber-50/90 p-3 text-xs text-slate-800">
+                  <Truck className="mt-0.5 h-4 w-4 shrink-0 text-[#b98a0f]" />
+                  <div>
+                    <p><strong>{copy.deliveryTime}</strong> {hasPreOrderItems ? copy.preOrderTime : copy.stockTime}</p>
+                    {hasPreOrderItems && <p className="mt-0.5 text-[11px] text-slate-600">{extra.deliveryNote}</p>}
+                  </div>
+                </div>
+
+                <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-slate-200/80 bg-white/80 p-3">
+                  <input type="checkbox" checked={agreedWithRules} onChange={(event) => setAgreedWithRules(event.target.checked)}
+                    className="mt-0.5 h-5 w-5 shrink-0 cursor-pointer accent-[#e2ac1c]" />
+                  <span className="text-xs leading-relaxed text-slate-800">
+                    {extra.agreeStart}
+                    <button type="button" onClick={onOpenRules} className="font-semibold text-slate-900 underline decoration-[#e2ac1c] decoration-2 underline-offset-2">
+                      {extra.agreeRules}
                     </button>
-                    {language === 'ru' ? ' (включая пункт 6: возврат на карту плательщика).' : language === 'tg' ? ' (аз ҷумла банди 6: баргардонидан ба корти пардохткунанда).' : ' (including Section 6: refunds go to the original payment card).'}
+                    {extra.agreeTail}
                   </span>
                 </label>
 
-                {!agreedWithRules && (
-                  <div className="flex items-center gap-1.5 text-[10px] text-amber-800 font-medium">
-                    <ShieldAlert className="w-3 h-3 text-amber-600 shrink-0" />
-                    <span>{copy.agreeRequired}</span>
+                <div className="flex items-center justify-between text-[11px] text-slate-500">
+                  <span>{copy.manager}: +{whatsappPhone}</span>
+                  <button type="button" onClick={() => setConfirmClear(true)} className="min-h-10 px-2 transition hover:text-red-600">{copy.clearCart}</button>
+                </div>
+                {confirmClear && (
+                  <div role="alert" className="anim-rise rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-900">
+                    <p className="font-semibold">{t('confirmClearCart')}</p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <button type="button" onClick={() => { onClearCart(); setConfirmClear(false); }} className="min-h-10 rounded-lg bg-red-700 px-3 font-bold text-white">{copy.clearCart}</button>
+                      <button type="button" onClick={() => setConfirmClear(false)} className="min-h-10 rounded-lg border border-slate-300 bg-white px-3 font-semibold text-slate-800">{copy.cancel}</button>
+                    </div>
                   </div>
                 )}
               </div>
-
-              {/* КНОПКА ЗАКАЗА В WHATSAPP */}
-              <button
-                disabled={!agreedWithRules || !validQuote || Boolean(promoCode.trim() && !validQuote.code_applied)}
-                onClick={handleInitiateCheckout}
-                className={`w-full py-4 px-4 rounded-xl font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-all shadow-sm ${
-                  agreedWithRules
-                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer hover:shadow'
-                    : 'bg-slate-300 text-slate-500 cursor-not-allowed opacity-80'
-                }`}
-              >
-                <Send className="w-4 h-4" />
-                <span>{t('checkoutWhatsApp')}</span>
-              </button>
-
-              <div className="flex justify-between items-center text-[10px] text-slate-400">
-                <span>Менеджер: +{whatsappPhone}</span>
-                <button
-                  type="button"
-                  onClick={() => setConfirmClear(true)}
-                  className="min-h-10 px-2 hover:text-red-600 transition-colors"
-                >
-                  {copy.clearCart}
-                </button>
-              </div>
-              {confirmClear && (
-                <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-900">
-                  <p className="font-semibold">{t('confirmClearCart')}</p>
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    <button type="button" onClick={() => { onClearCart(); setConfirmClear(false); }} className="min-h-10 rounded-lg bg-red-700 px-3 font-bold text-white">{copy.clearCart}</button>
-                    <button type="button" onClick={() => setConfirmClear(false)} className="min-h-10 rounded-lg border border-slate-300 bg-white px-3 font-semibold text-slate-800">{copy.cancel}</button>
-                  </div>
-                </div>
-              )}
-            </div>
+            </>
           )}
-
-          </div>
         </div>
-      </div>
 
-      {/* Подтверждение срока доставки из Китая */}
-      {showPreOrderModal && (
-        <div className="fixed inset-0 z-60 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 animate-fade-in">
-          <div className="bg-white rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 sm:p-8 shadow-2xl border-4 border-amber-400 text-center space-y-6 animate-scale-up">
-            
-            <div className="w-16 h-16 bg-amber-100 border-2 border-amber-400 text-amber-600 rounded-2xl mx-auto flex items-center justify-center shadow-md">
-              <Clock className="w-9 h-9" />
-            </div>
-
-            <div className="space-y-3">
-              {hasPreOrderItems && (
-                <>
-                  <h3 className="text-xl sm:text-2xl font-black text-slate-900 uppercase tracking-tight font-heading leading-snug">
-                    {copy.deliveryTitle}
-                  </h3>
-                  <p className="text-base sm:text-lg font-extrabold text-amber-700">
-                    {copy.deliveryQuestion}
-                  </p>
-                  <p className="text-xs text-slate-500 leading-relaxed max-w-sm mx-auto">
-                    {copy.deliveryDescription}
-                  </p>
-                </>
-              )}
-            </div>
-
-            {validQuote && <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-left text-xs text-slate-800">
-              {validQuote.items.map((item, index) => <div key={index}>{item.title} ({[item.color, item.size, item.variant_sku].filter(Boolean).join(' / ')}) × {item.quantity} — {item.price_tjs * item.quantity} TJS</div>)}
-              {validQuote.applied.map((offer) => <div key={offer.id}>{offer.title}: −{offer.amount} TJS</div>)}
-              <strong>{copy.total}: {validQuote.total} TJS</strong>
-            </div>}
-
-            {/* Быстрые контактные данные покупателя */}
-            <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 text-left space-y-2.5">
-              <label className="block text-[11px] font-bold text-slate-700">
-                {copy.detailsLabel}
-              </label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <input
-                  type="text"
-                  placeholder={copy.namePlaceholder}
-                  value={customerName}
-                  onChange={(e) => setCustomerName(e.target.value)}
-                  className="w-full text-xs px-3 py-2.5 bg-white border border-slate-300 rounded-xl focus:border-amber-400 focus:outline-hidden"
-                />
-                <input
-                  type="tel"
-                  required
-                  inputMode="tel"
-                  autoComplete="tel"
-                  placeholder={copy.phonePlaceholder}
-                  value={customerPhone}
-                  onChange={(e) => {
-                    setCustomerPhone(e.target.value);
-                    setPhoneError('');
-                  }}
-                  className="w-full text-xs px-3 py-2.5 bg-white border border-slate-300 rounded-xl focus:border-amber-400 focus:outline-hidden font-mono"
-                />
+        {/* Итог и кнопка всегда на виду */}
+        {items.length > 0 && (
+          <footer className="cart-summary shrink-0 space-y-2.5 border-t border-slate-200/80 bg-white/90 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3">
+            {validQuote && validQuote.original_subtotal > validQuote.total && (
+              <div className="flex justify-between text-xs text-slate-500">
+                <span>{extra.regular}</span><span className="line-through tabular-nums">{validQuote.original_subtotal} TJS</span>
               </div>
-              <input
-                type="text"
-                placeholder={copy.addressPlaceholder}
-                value={customerAddress}
-                onChange={(e) => setCustomerAddress(e.target.value)}
-                className="w-full text-xs px-3 py-2.5 bg-white border border-slate-300 rounded-xl focus:border-amber-400 focus:outline-hidden"
-              />
-              {!isPhoneValid && !phoneError && (
-                <p className="text-xs font-medium text-amber-700">
-                  {customerPhone.trim() ? copy.phoneInvalid : copy.phoneRequired}
-                </p>
-              )}
-              {phoneError && <p role="alert" className="text-xs font-semibold text-red-600">{phoneError}</p>}
-              {submitError && <p role="alert" className="text-xs font-semibold text-red-600">{submitError}</p>}
+            )}
+            {validQuote && validQuote.product_discount > 0 && (
+              <div className="flex justify-between text-xs text-emerald-700"><span>{extra.productDiscount}</span><span className="tabular-nums">−{validQuote.product_discount} TJS</span></div>
+            )}
+            {validQuote?.applied.map((offer) => (
+              <div key={offer.id} className="flex justify-between text-xs text-emerald-700"><span>{offer.title}</span><span className="tabular-nums">−{offer.amount} TJS</span></div>
+            ))}
+            <div className="flex items-baseline justify-between">
+              <span className="text-sm font-semibold text-slate-700">{t('totalToPay')}</span>
+              <span className="price-text text-2xl font-black tabular-nums text-slate-950">{totalSum === undefined ? '…' : `${totalSum} TJS`}</span>
             </div>
 
-            <div className="flex flex-col sm:flex-row gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowPreOrderModal(false)}
-                disabled={isSubmitting}
-                className="w-full sm:w-1/3 py-3.5 px-4 rounded-xl font-bold text-xs text-slate-600 bg-slate-100 hover:bg-slate-200 transition-colors disabled:opacity-50"
-              >
-                {copy.cancel}
-              </button>
-              <button
-                type="button"
-                disabled={isSubmitting || !isPhoneValid || !validQuote || Boolean(promoCode.trim() && !validQuote.code_applied)}
-                onClick={executeCheckout}
-                className="w-full sm:w-2/3 py-3.5 px-6 rounded-xl font-black text-sm uppercase tracking-wider text-black bg-amber-400 hover:bg-amber-300 transition-all shadow-lg hover:shadow-amber-400/50 cursor-pointer flex items-center justify-center gap-2"
-              >
-                {isSubmitting ? copy.submitting : `✓ ${copy.confirm}`}
-              </button>
-            </div>
-
-          </div>
-        </div>
-      )}
+            <button type="button" disabled={Boolean(blocker) || isSubmitting} onClick={executeCheckout}
+              className="flex min-h-14 w-full items-center justify-center gap-2 rounded-2xl bg-black px-4 text-sm font-extrabold text-[#f4c542] shadow-[0_10px_24px_-12px_rgba(0,0,0,0.7)] transition hover:brightness-125 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500 disabled:shadow-none">
+              <Send className="h-4 w-4" />
+              {isSubmitting ? copy.submitting : t('checkoutWhatsApp')}
+            </button>
+            {submitError ? (
+              <p role="alert" className="text-center text-xs font-semibold text-red-600">{submitError}</p>
+            ) : blocker ? (
+              <p className="flex items-center justify-center gap-1.5 text-center text-[11px] font-medium text-slate-600">
+                <Info className="h-3.5 w-3.5 shrink-0" />{blocker}
+                {quoteError && (
+                  <button type="button" onClick={() => setQuoteRetry((value) => value + 1)} className="ml-1 font-bold underline">{t('retry')}</button>
+                )}
+              </p>
+            ) : (
+              <p className="flex items-center justify-center gap-1.5 text-center text-[11px] text-slate-500">
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600" />{extra.steps}
+              </p>
+            )}
+          </footer>
+        )}
+      </aside>
     </div>
   );
 };

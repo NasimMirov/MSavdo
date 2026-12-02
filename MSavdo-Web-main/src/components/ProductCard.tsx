@@ -73,7 +73,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
   return (
     <article 
       onClick={() => onSelect(product)}
-      className="group flex min-w-0 cursor-pointer flex-col overflow-hidden rounded-sm border border-slate-200 bg-white transition-colors hover:border-amber-400"
+      className="product-card group flex min-w-0 cursor-pointer flex-col overflow-hidden rounded-xl border border-slate-200/80 bg-white transition-colors hover:border-[#e2ac1c]"
     >
       {/* Изображение */}
       <div className="relative aspect-square overflow-hidden bg-slate-100 flex items-center justify-center">
@@ -108,7 +108,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
               width={640}
               height={640}
               fetchPriority={isPriority ? 'high' : 'auto'}
-              className={`block w-full h-full object-contain group-hover:scale-105 transition-transform duration-500 ease-out ${
+              className={`block w-full h-full object-contain group-hover:scale-105 transition-[transform,opacity] duration-500 ease-out ${
                 imageLoaded ? 'opacity-100' : 'opacity-0'
               }`}
               loading={isPriority ? 'eager' : 'lazy'}
@@ -139,10 +139,10 @@ export const ProductCard: React.FC<ProductCardProps> = ({
         )}
 
         {/* Быстрый выбор при наведении */}
-        <div className="pointer-events-none absolute inset-0 bg-black/25 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
-          <div className="bg-amber-400 text-black text-xs font-bold px-3.5 py-1.5 rounded-xl shadow-lg flex items-center gap-1.5 transform translate-y-2 group-hover:translate-y-0 transition-transform">
+        <div className="pointer-events-none absolute inset-0 hidden items-center justify-center bg-gradient-to-t from-black/45 via-black/10 to-transparent opacity-0 transition-opacity group-hover:opacity-100 [@media(hover:hover)]:flex">
+          <div className="flex translate-y-2 items-center gap-1.5 rounded-full bg-black px-3.5 py-1.5 text-xs font-bold text-[#f4c542] shadow-lg transition-transform group-hover:translate-y-0">
             <Eye className="w-3.5 h-3.5" />
-            <span>Выбрать</span>
+            <span>{language === 'tg' ? 'Дидан' : language === 'en' ? 'View' : 'Смотреть'}</span>
           </div>
         </div>
       </div>
@@ -150,7 +150,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
       {/* Информация о товаре */}
       <div className="flex flex-1 flex-col gap-0.5 px-2 py-1.5">
         <div>
-          <h3 className="line-clamp-2 text-[12px] font-semibold leading-[1.15] text-slate-900 transition-colors group-hover:text-amber-700 sm:text-sm">
+          <h3 className="line-clamp-2 text-[12px] font-semibold leading-[1.15] text-slate-900 transition-colors group-hover:text-[#9a6b00] sm:text-sm">
             <a
               href={productUrl}
               className="text-inherit no-underline"

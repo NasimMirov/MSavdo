@@ -8,6 +8,7 @@ import { Product, Category, CartItem } from './types';
 import { ProductCard } from './components/ProductCard';
 import { ProductShareButton } from './components/ProductShareButton';
 import { ToastContainer, ToastItem } from './components/Toast';
+import HeaderLeaves from './components/HeaderLeaves';
 import { apiFetch, apiUrl } from './api';
 import { useI18n } from './i18n';
 import { addCartItem, mergeCartItems, MAX_CART_QUANTITY } from './utils/cart';
@@ -933,16 +934,19 @@ export default function App() {
     ) : null;
 
   return (
-    <div className={`min-h-screen bg-slate-50 text-slate-900 flex flex-col antialiased selection:bg-amber-400 selection:text-black font-sans ${currentView === 'video' ? 'overflow-hidden' : 'pb-16 md:pb-0'}`}>
+    <div className={`site-shell min-h-screen text-slate-900 flex flex-col antialiased selection:bg-amber-400 selection:text-black font-sans ${currentView === 'video' ? 'overflow-hidden' : 'pb-16 md:pb-0'}`}>
       
+      <div className="site-backdrop" data-surface={currentView === 'admin' ? 'admin' : 'shop'} aria-hidden="true" />
+
       {/* Глобальные UI-уведомления (Toasts) */}
       <ToastContainer toasts={toasts} onDismiss={removeToast} />
 
       {/* ======================================================== */}
       {/* 1. ШАПКА МАГАЗИНА: ЖЕЛТО-ЧЕРНЫЙ СТИЛЬ M.SAVDO */}
       {/* ======================================================== */}
-      <header className={`${currentView === 'video' ? 'hidden' : 'sticky'} top-0 z-40 bg-[#f4c542] text-slate-950 border-b border-[#deb02b] shadow-md`}>
-        <div className="mx-auto flex min-h-14 max-w-7xl flex-wrap items-center gap-2 px-3 py-2 sm:min-h-[76px] sm:flex-nowrap sm:gap-6 sm:px-6 lg:px-8">
+      <header className={`${currentView === 'video' ? 'hidden' : 'sticky'} top-0 z-40 brand-header text-slate-950`}>
+        <HeaderLeaves />
+        <div className="relative z-[1] mx-auto flex min-h-14 max-w-7xl flex-wrap items-center gap-2 px-3 py-2 sm:min-h-[76px] sm:flex-nowrap sm:gap-6 sm:px-6 lg:px-8">
           
           <div 
             onClick={() => {
@@ -1223,22 +1227,28 @@ export default function App() {
             {/* Компактный единый фильтр доставки */}
             <div className="flex max-w-full items-center gap-1 overflow-x-auto pb-0.5 scrollbar-none text-[10px] sm:text-xs font-semibold">
               <button
+                type="button"
                 onClick={() => setDeliveryFilter('all')}
-                className={`shrink-0 rounded-lg px-2.5 py-1.5 transition-colors ${deliveryFilter === 'all' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+                aria-pressed={deliveryFilter === 'all'}
+                className={`shrink-0 rounded-full border px-3 py-1.5 transition ${deliveryFilter === 'all' ? 'chip-active border-black bg-black text-[#f4c542] shadow-sm' : 'border-slate-200 bg-white/80 text-slate-700 backdrop-blur hover:border-[#e2ac1c]'}`}
               >
                 {t('allProducts')}
                 {deliveryCounts && <span className="ml-1 text-[8px] font-medium opacity-70">({deliveryCounts.all})</span>}
               </button>
               <button
+                type="button"
                 onClick={() => setDeliveryFilter('order')}
-                className={`shrink-0 rounded-lg px-2.5 py-1.5 transition-colors ${deliveryFilter === 'order' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+                aria-pressed={deliveryFilter === 'order'}
+                className={`shrink-0 rounded-full border px-3 py-1.5 transition ${deliveryFilter === 'order' ? 'chip-active border-black bg-black text-[#f4c542] shadow-sm' : 'border-slate-200 bg-white/80 text-slate-700 backdrop-blur hover:border-[#e2ac1c]'}`}
               >
                 {t('delivery18to30')}
                 {deliveryCounts && <span className="ml-1 text-[8px] font-medium opacity-70">({deliveryCounts.order})</span>}
               </button>
               <button
+                type="button"
                 onClick={() => setDeliveryFilter('stock')}
-                className={`shrink-0 rounded-lg px-2.5 py-1.5 transition-colors ${deliveryFilter === 'stock' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+                aria-pressed={deliveryFilter === 'stock'}
+                className={`shrink-0 rounded-full border px-3 py-1.5 transition ${deliveryFilter === 'stock' ? 'chip-active border-black bg-black text-[#f4c542] shadow-sm' : 'border-slate-200 bg-white/80 text-slate-700 backdrop-blur hover:border-[#e2ac1c]'}`}
               >
                 {t('inStockOneDay')}
                 {deliveryCounts && <span className="ml-1 text-[8px] font-medium opacity-70">({deliveryCounts.stock})</span>}
@@ -1246,13 +1256,13 @@ export default function App() {
             </div>
 
             {/* ПАНЕЛЬ СОРТИРОВКИ МАРКЕТПЛЕЙСА (ТРЕБОВАНИЕ 7) */}
-            <div className="flex items-center justify-between gap-2 pt-1 pb-1 border-b border-slate-200">
+            <div className="flex items-center justify-between gap-2 pt-1 pb-1">
               <div className="text-[11px] sm:text-xs text-slate-500 font-medium flex items-center gap-1.5">
                 <span>{t('foundProducts')}</span>
                 <span className="font-bold text-slate-900 font-mono">{totalProductCount}</span>
               </div>
 
-              <div className="relative flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 shadow-sm">
+              <div className="relative flex shrink-0 items-center gap-1.5 rounded-full border border-slate-200 bg-white/80 px-3 py-1.5 shadow-sm backdrop-blur transition focus-within:border-[#e2ac1c]">
                 <SlidersHorizontal className="h-3.5 w-3.5 text-slate-500" />
                 <select
                   aria-label={t('sortProducts')}
@@ -1376,17 +1386,17 @@ export default function App() {
 
       {isCategoryBrowserOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/55 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+          className="anim-fade fixed inset-0 z-50 flex items-end justify-center bg-black/55 p-0 backdrop-blur-sm sm:items-center sm:p-4"
           onClick={() => setIsCategoryBrowserOpen(false)}
         >
           <section
             role="dialog"
             aria-modal="true"
             aria-label={t('categoryBrowse')}
-            className="flex max-h-[88dvh] w-full max-w-xl flex-col rounded-t-2xl bg-white shadow-2xl sm:rounded-2xl"
+            className="anim-sheet-up flex max-h-[88dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl"
             onClick={(event) => event.stopPropagation()}
           >
-            <header className="flex items-center gap-3 border-b border-slate-200 p-4">
+            <header className="flex items-center gap-3 border-b-2 border-[#f4c542] bg-black p-4 text-white">
               {browsingCategoryId !== null && (
                 <button
                   type="button"
@@ -1395,16 +1405,16 @@ export default function App() {
                     setBrowsingCategoryId(parent?.id ?? null);
                   }}
                   aria-label={t('backToCatalog')}
-                  className="rounded-lg p-2 text-slate-600 hover:bg-slate-100"
+                  className="rounded-full p-2 text-white/80 transition hover:bg-white/10 hover:text-[#f4c542]"
                 >
                   <ChevronDown className="h-4 w-4 rotate-90" />
                 </button>
               )}
               <div className="min-w-0 flex-1">
-                <h2 className="font-heading text-base font-bold text-slate-900">
+                <h2 className="font-heading text-base font-bold text-white">
                   {t('categoryBrowse')}
                 </h2>
-                <p className="truncate text-xs text-slate-500">
+                <p className="truncate text-xs text-[#f4c542]">
                   {browsingCategoryId === null
                     ? t('chooseCategory')
                     : findCategoryById(categoriesTree, browsingCategoryId)?.name}
@@ -1414,7 +1424,7 @@ export default function App() {
                 type="button"
                 onClick={() => setIsCategoryBrowserOpen(false)}
                 aria-label={t('close')}
-                className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"
+                className="rounded-full border border-white/20 p-2 text-white/80 transition hover:border-[#f4c542] hover:text-[#f4c542]"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -1427,7 +1437,7 @@ export default function App() {
                       key={section.id}
                       type="button"
                       onClick={() => setBrowsingCategoryId(section.id)}
-                      className="flex min-h-12 min-w-0 items-center gap-2 rounded-lg border border-slate-200 px-2 py-1.5 text-left transition hover:border-amber-400 hover:bg-amber-50"
+                      className="flex min-h-12 min-w-0 items-center gap-2 rounded-xl border border-slate-200 px-2 py-1.5 text-left transition hover:border-[#e2ac1c] hover:bg-amber-50 active:scale-[0.98]"
                     >
                       <span className="text-base" aria-hidden="true">{getCategoryIllustration(section.name)}</span>
                       <span className="min-w-0 flex-1">
@@ -1545,11 +1555,11 @@ export default function App() {
             type="button"
             onClick={() => setIsCartOpen(true)}
             aria-label={`${t('cart')}: ${totalCartCount}`}
-            className="fixed bottom-6 right-6 z-40 hidden h-12 w-12 items-center justify-center rounded-full bg-[#f4c542] text-slate-950 shadow-xl ring-1 ring-black/10 transition hover:scale-105 active:scale-95 md:flex"
+            className="fixed bottom-6 right-6 z-40 hidden h-14 w-14 items-center justify-center rounded-full bg-[#f4c542] text-black shadow-[0_12px_30px_-10px_rgba(0,0,0,0.6)] ring-2 ring-black transition hover:scale-105 active:scale-95 md:flex"
           >
             <ShoppingBasket className="h-5 w-5" />
             {totalCartCount > 0 && (
-              <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-slate-900 px-1 text-[10px] font-bold text-white">
+              <span key={totalCartCount} className="anim-pop absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-black px-1 text-[10px] font-bold text-[#f4c542] ring-2 ring-[#f4c542]">
                 {totalCartCount}
               </span>
             )}
@@ -1570,7 +1580,7 @@ export default function App() {
           )}
         </>
       )}
-      <div className={`${currentView === 'video' ? 'hidden' : 'flex'} fixed bottom-0 left-0 right-0 z-40 items-center justify-around border-t border-zinc-800 bg-black px-4 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] text-white shadow-2xl md:hidden`}>
+      <div className={`${currentView === 'video' ? 'hidden' : 'flex'} fixed bottom-0 left-0 right-0 z-40 items-center justify-around border-t border-[#f4c542]/25 bg-black/90 backdrop-blur-md px-4 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] text-white shadow-2xl md:hidden`}>
         <button
           onClick={() => {
             window.dispatchEvent(new Event('msavdo:primary-image-ready'));
@@ -1636,7 +1646,7 @@ export default function App() {
           <div className="relative">
             <ShoppingBasket className="w-4 h-4" />
             {totalCartCount > 0 && (
-              <span className="absolute -top-1.5 -right-2 bg-amber-400 text-black text-[9px] font-black w-4 h-4 rounded-full flex items-center justify-center">
+              <span key={totalCartCount} className="anim-pop absolute -top-1.5 -right-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#f4c542] px-0.5 text-[9px] font-black text-black">
                 {totalCartCount}
               </span>
             )}
@@ -1648,7 +1658,7 @@ export default function App() {
       {/* ======================================================== */}
       {/* 5. ФУТЕР (ПРЕМИАЛЬНЫЙ ЖЕЛТО-ЧЕРНЫЙ БРЕНДИНГ + СКРЫТЫЙ СЛУЖЕБНЫЙ ВХОД) */}
       {/* ======================================================== */}
-      <footer className={`${currentView === 'video' ? 'hidden' : 'block'} mt-16 border-t border-zinc-800 bg-black pt-8 pb-24 text-white md:pb-8`}>
+      <footer className={`${currentView === 'video' ? 'hidden' : 'block'} mt-16 border-t-2 border-[#f4c542] bg-black pt-8 pb-24 text-white md:pb-8`}>
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-zinc-400">
           
           <div className="flex items-center gap-3">

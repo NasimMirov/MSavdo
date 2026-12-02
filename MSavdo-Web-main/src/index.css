@@ -1,5 +1,170 @@
 @import "tailwindcss";
 
+/* ==========================================================
+   MSavdo brand: logo black + yellow first, deep plant greens as the setting.
+   ========================================================== */
+:root {
+  --brand-yellow: #f4c542;
+  --brand-yellow-deep: #e2ac1c;
+  --brand-black: #000;
+  --leaf-deep: #123d24;
+  --leaf: #1f6b3a;
+  --surface-glass: rgba(255, 255, 255, 0.78);
+  --surface-glass-strong: rgba(255, 255, 255, 0.9);
+  --backdrop-veil: linear-gradient(180deg, rgba(250, 252, 248, 0.8) 0%, rgba(250, 252, 248, 0.88) 45%, rgba(250, 252, 248, 0.94) 100%);
+}
+
+html {
+  background: #f3f6f1;
+  color-scheme: light;
+}
+
+html[data-theme="dark"] {
+  --surface-glass: rgba(10, 14, 11, 0.72);
+  --surface-glass-strong: rgba(12, 16, 13, 0.9);
+  --backdrop-veil: linear-gradient(180deg, rgba(0, 0, 0, 0.35) 0%, rgba(0, 0, 0, 0.55) 55%, rgba(0, 0, 0, 0.72) 100%);
+}
+
+/* Page backdrop: pre-blurred photos (no CSS blur, cheap on phones). */
+.site-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-color: #f3f6f1;
+  background-image: var(--backdrop-veil), url("/backgrounds/page-light-tall.webp");
+  background-size: cover;
+  background-position: center;
+  animation: backdrop-in 900ms ease-out both;
+}
+@media (min-aspect-ratio: 1/1) {
+  .site-backdrop { background-image: var(--backdrop-veil), url("/backgrounds/page-light-wide.webp"); }
+}
+html[data-theme="dark"] .site-backdrop {
+  background-color: #030604;
+  background-image: var(--backdrop-veil), url("/backgrounds/page-dark-tall.webp");
+}
+@media (min-aspect-ratio: 1/1) {
+  html[data-theme="dark"] .site-backdrop { background-image: var(--backdrop-veil), url("/backgrounds/page-dark-wide.webp"); }
+}
+.site-backdrop[data-surface="admin"] {
+  background-image: linear-gradient(rgba(248, 250, 247, 0.86), rgba(248, 250, 247, 0.92)), url("/backgrounds/admin-light.webp");
+}
+html[data-theme="dark"] .site-backdrop[data-surface="admin"] {
+  background-image: linear-gradient(rgba(0, 0, 0, 0.5), rgba(0, 0, 0, 0.7)), url("/backgrounds/admin-dark.webp");
+}
+@keyframes backdrop-in {
+  from { opacity: 0; transform: scale(1.04); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+.site-shell {
+  position: relative;
+  isolation: isolate;
+  background: transparent;
+}
+
+/* Frosted surfaces used by filters, sort bar, menus. */
+.glass {
+  background: var(--surface-glass);
+  -webkit-backdrop-filter: blur(14px) saturate(1.3);
+  backdrop-filter: blur(14px) saturate(1.3);
+}
+.glass-strong {
+  background: var(--surface-glass-strong);
+  -webkit-backdrop-filter: blur(18px) saturate(1.3);
+  backdrop-filter: blur(18px) saturate(1.3);
+}
+
+/* Header: brand yellow with a soft sheen, leaves drawn in SVG on top. */
+.brand-header {
+  background:
+    radial-gradient(120% 140% at 50% -40%, rgba(255, 247, 214, 0.75) 0%, rgba(255, 247, 214, 0) 60%),
+    linear-gradient(180deg, #f8d35a 0%, var(--brand-yellow) 55%, #ecb92c 100%);
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.18), 0 10px 30px -18px rgba(18, 61, 36, 0.55);
+}
+.brand-header .leaf-sway {
+  transform-box: fill-box;
+  transform-origin: 0% 50%;
+  animation: leaf-sway 6s ease-in-out infinite alternate;
+}
+.brand-header .leaf-sway:nth-of-type(3n) { animation-duration: 7.5s; animation-delay: -2s; }
+.brand-header .leaf-sway:nth-of-type(3n + 1) { animation-duration: 5.2s; animation-delay: -1s; }
+.brand-header .leaf-grow {
+  transform-box: fill-box;
+  transform-origin: 0% 50%;
+  animation: leaf-grow 900ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@keyframes leaf-sway {
+  from { transform: rotate(-3deg); }
+  to { transform: rotate(4deg); }
+}
+@keyframes leaf-grow {
+  from { transform: scale(0.2) rotate(-25deg); opacity: 0; }
+  to { transform: scale(1) rotate(0); opacity: 1; }
+}
+
+/* Drawers and sheets. */
+@keyframes sheet-in-right { from { transform: translateX(100%); } to { transform: translateX(0); } }
+@keyframes sheet-in-up { from { transform: translateY(100%); } to { transform: translateY(0); } }
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes pop-in { 0% { transform: scale(0.6); } 60% { transform: scale(1.18); } 100% { transform: scale(1); } }
+@keyframes rise-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+.anim-sheet-right { animation: sheet-in-right 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.anim-sheet-up { animation: sheet-in-up 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.anim-fade { animation: fade-in 220ms ease-out both; }
+.anim-pop { animation: pop-in 420ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.anim-rise { animation: rise-in 360ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+/* Older class names still used by admin modals and toasts. */
+@keyframes scale-up { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: scale(1); } }
+@keyframes slide-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: translateY(0); } }
+.animate-fade-in { animation: fade-in 220ms ease-out both; }
+.animate-scale-up { animation: scale-up 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.animate-slide-in { animation: slide-in 280ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+
+/* Product photo carousel: a draggable track, follows finger/mouse, snaps with a spring. */
+.photo-track {
+  display: flex;
+  height: 100%;
+  width: 100%;
+  touch-action: pan-y pinch-zoom;
+  will-change: transform;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.photo-track > * { flex: 0 0 100%; min-width: 0; }
+.photo-track.is-settling { transition: transform 380ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+.photo-track img { -webkit-user-drag: none; pointer-events: none; }
+
+/* Product cards: lift on hover (desktop only), image fades in once loaded. */
+@media (hover: hover) {
+  .product-card { transition: transform 220ms ease, box-shadow 220ms ease; }
+  .product-card:hover { transform: translateY(-2px); box-shadow: 0 14px 30px -18px rgba(18, 61, 36, 0.45); }
+}
+.img-fade { opacity: 0; transition: opacity 360ms ease; }
+.img-fade.is-loaded { opacity: 1; }
+
+/* Keyboard focus that matches the brand. */
+:focus-visible { outline: 2px solid var(--brand-yellow-deep); outline-offset: 2px; }
+html[data-theme="dark"] :focus-visible { outline-color: var(--brand-yellow); }
+
+/* Fields inside the dark photo menu stay dark in both themes. */
+.menu-field,
+html[data-theme="dark"] .menu-field {
+  background-color: rgba(0, 0, 0, 0.45);
+  color: #fff;
+}
+.menu-field::placeholder { color: rgba(255, 255, 255, 0.5); }
+.menu-field option { background: #0b0f0c; color: #fff; }
+
+/* Menu drawer photo. */
+.menu-photo {
+  background-color: #050805;
+  background-image: linear-gradient(180deg, rgba(0, 0, 0, 0.42) 0%, rgba(0, 0, 0, 0.7) 60%, rgba(0, 0, 0, 0.82) 100%), url("/backgrounds/menu.webp");
+  background-size: cover;
+  background-position: center;
+}
+
 .product-sale-price {
   color: #d49b00;
 }
@@ -23,7 +188,13 @@ html[data-theme="dark"] .min-h-screen.bg-slate-50 {
   background-color: #000 !important;
 }
 
+html[data-theme="dark"] .glass,
+html[data-theme="dark"] .glass-strong {
+  background-color: var(--surface-glass) !important;
+}
+
 html[data-theme="dark"] .bg-slate-50,
+html[data-theme="dark"] [class*="bg-slate-50/"],
 html[data-theme="dark"] .bg-slate-100 {
   background-color: #111 !important;
 }
@@ -192,3 +363,9 @@ body.mobile-admin-app .max-w-7xl { max-width: none !important; }
   body.mobile-admin-app .admin-products-grid { grid-template-columns: 1fr !important; }
   body.mobile-admin-app button { min-height: 40px; }
 }
+
+/* Active filter chip stays visible on the dark backdrop too. */
+html[data-theme="dark"] .chip-active {
+  border-color: var(--brand-yellow) !important;
+}
+html[data-theme="dark"] .product-card:hover h3 { color: var(--brand-yellow) !important; }

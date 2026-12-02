@@ -12,7 +12,7 @@ const rulesCopy = {
   ru: {
     label: 'Официальный регламент',
     title: 'ПРАВИЛА ПОКУПКИ И ИСПОЛЬЗОВАНИЯ СЕРВИСА M.SAVDO',
-    edition: 'Версия 1.1 · Редакция от 2026 года · Для клиентов в Республике Таджикистан',
+    edition: 'Версия 1.2 · Редакция от декабря 2026 года · Для клиентов в Республике Таджикистан',
     important: 'Особо важный пункт регламента',
     refundTitle: 'ПУНКТ 6. ВОЗВРАТ ДЕНЕЖНЫХ СРЕДСТВ',
     refundIntro: 'Если поставка товара невозможна из-за его отсутствия у производителя, выявленного брака или отмены заказа, возврат производится строго на тот же банковский счёт или карту, с которых клиент оплатил заказ.',
@@ -58,6 +58,51 @@ const rulesCopy = {
           '5.2. Перед отправкой заказа персональному менеджеру клиент подтверждает согласие с Правилами.',
         ],
       },
+      {
+        title: 'Товары в наличии в Душанбе',
+        paragraphs: [
+          '7.1. Товары с отметкой «В наличии» уже находятся в Душанбе. Обычно их передают клиенту в течение 1 дня после подтверждения заказа в WhatsApp.',
+          '7.2. Время и способ передачи (доставка или самовывоз) согласовываются с менеджером в WhatsApp.',
+        ],
+      },
+      {
+        title: 'Подтверждение, оплата и отмена заказа',
+        paragraphs: [
+          '8.1. Отправка корзины в WhatsApp — это заявка. Заказ считается принятым после того, как менеджер подтвердит наличие, цену и срок.',
+          '8.2. Цена фиксируется в момент подтверждения заказа менеджером и после этого не меняется.',
+          '8.3. Пока заказ не передан производителю, его можно отменить без удержаний, сообщив менеджеру в WhatsApp. Возврат оплаты выполняется по пункту 6.',
+          '8.4. После передачи заказа производителю отмена невозможна, кроме случаев брака или несоответствия заказу.',
+        ],
+      },
+      {
+        title: 'Получение и проверка товара',
+        paragraphs: [
+          '9.1. При получении проверьте упаковку, комплектность, цвет и размер. Рекомендуем снимать распаковку на видео.',
+          '9.2. О браке или несоответствии заказу сообщите менеджеру в WhatsApp в течение 3 дней после получения, приложив фото или видео.',
+          '9.3. Оттенок товара на фото может немного отличаться из-за настроек экрана; это не считается несоответствием.',
+        ],
+      },
+      {
+        title: 'Персональные данные',
+        paragraphs: [
+          '10.1. Имя, телефон и адрес нужны только для оформления и доставки заказа и не передаются третьим лицам, кроме служб доставки.',
+          '10.2. Чтобы не вводить данные заново, сайт сохраняет их только в вашем браузере на этом устройстве. Их можно удалить, очистив данные сайта в браузере.',
+        ],
+      },
+      {
+        title: 'Фото и описания товаров',
+        paragraphs: [
+          '11.1. Фото и характеристики товаров предоставлены производителями и поставщиками. Если описание расходится со спецификацией, подтверждённой менеджером, действует спецификация.',
+          '11.2. Фоновые фотографии растений на сайте взяты с Unsplash и используются по лицензии Unsplash.',
+        ],
+      },
+      {
+        title: 'Связь с сервисом',
+        paragraphs: [
+          '12.1. Все вопросы по заказу, оплате, доставке и возврату решаются через WhatsApp M.Savdo, указанный на сайте.',
+          '12.2. M.Savdo может обновлять эти Правила. Для заказа действует редакция, опубликованная на сайте в момент его подтверждения.',
+        ],
+      },
     ],
     confirmation: 'Правила обязательны для всех пользователей сервиса M.Savdo',
     button: 'Понятно, перейти к товарам',
@@ -65,7 +110,7 @@ const rulesCopy = {
   tg: {
     label: 'Қоидаҳои расмӣ',
     title: 'ҚОИДАҲОИ ХАРИД ВА ИСТИФОДАИ ХИЗМАТРАСОНИИ M.SAVDO',
-    edition: 'Нусхаи 1.1 · Таҳрири соли 2026 · Барои муштариёни Ҷумҳурии Тоҷикистон',
+    edition: 'Нусхаи 1.2 · Таҳрири декабри соли 2026 · Барои муштариёни Ҷумҳурии Тоҷикистон',
     important: 'Қоидаи махсусан муҳим',
     refundTitle: 'БАНДИ 6. БАРГАРДОНИДАНИ МАБЛАҒ',
     refundIntro: 'Агар мол дастрас набошад, нуқсони истеҳсолӣ ошкор шавад ё фармоиш бекор гардад, маблағ танҳо ба ҳамон суратҳисоби бонкӣ ё корте баргардонида мешавад, ки муштарӣ аз он пардохт кардааст.',
@@ -111,6 +156,51 @@ const rulesCopy = {
           '5.2. Пеш аз фиристодани фармоиш ба менеҷери шахсӣ муштарӣ розигии худро ба Қоидаҳо тасдиқ мекунад.',
         ],
       },
+      {
+        title: 'Молҳои мавҷуд дар Душанбе',
+        paragraphs: [
+          '7.1. Молҳои бо нишони «Дар анбор» аллакай дар Душанбе ҳастанд. Одатан онҳо дар давоми 1 рӯз пас аз тасдиқи фармоиш дар WhatsApp ба муштарӣ супорида мешаванд.',
+          '7.2. Вақт ва тарзи супоридан (расонидан ё гирифтани мустақилона) бо менеҷер дар WhatsApp мувофиқа карда мешавад.',
+        ],
+      },
+      {
+        title: 'Тасдиқ, пардохт ва бекор кардани фармоиш',
+        paragraphs: [
+          '8.1. Фиристодани сабад ба WhatsApp дархост аст. Фармоиш пас аз он қабулшуда ҳисобида мешавад, ки менеҷер мавҷудият, нарх ва муҳлатро тасдиқ кунад.',
+          '8.2. Нарх ҳангоми тасдиқи фармоиш аз ҷониби менеҷер муқаррар шуда, баъд аз он тағйир намеёбад.',
+          '8.3. То ба истеҳсолкунанда супоридани фармоиш онро бе нигоҳ доштани маблағ бекор кардан мумкин аст; ба менеҷер дар WhatsApp хабар диҳед. Маблағ тибқи банди 6 баргардонида мешавад.',
+          '8.4. Пас аз ба истеҳсолкунанда супоридани фармоиш бекор кардан ғайриимкон аст, ба истиснои ҳолатҳои нуқс ё номувофиқатӣ ба фармоиш.',
+        ],
+      },
+      {
+        title: 'Гирифтан ва санҷидани мол',
+        paragraphs: [
+          '9.1. Ҳангоми гирифтан бастабандӣ, пурра будан, ранг ва андозаро санҷед. Тавсия медиҳем, ки кушодани бастаро ба видео сабт кунед.',
+          '9.2. Дар бораи нуқс ё номувофиқатӣ дар давоми 3 рӯз пас аз гирифтан бо замимаи акс ё видео ба менеҷер дар WhatsApp хабар диҳед.',
+          '9.3. Ранги мол дар акс бинобар танзимоти экран метавонад каме фарқ кунад; ин номувофиқатӣ ҳисобида намешавад.',
+        ],
+      },
+      {
+        title: 'Маълумоти шахсӣ',
+        paragraphs: [
+          '10.1. Ном, телефон ва суроға танҳо барои сабт ва расонидани фармоиш лозиманд ва ба шахсони сеюм, ба истиснои хадамоти расонидан, дода намешаванд.',
+          '10.2. Барои он ки маълумотро аз нав ворид накунед, сомона онро танҳо дар браузери шумо дар ҳамин дастгоҳ нигоҳ медорад. Бо тоза кардани маълумоти сомона дар браузер онро нест кардан мумкин аст.',
+        ],
+      },
+      {
+        title: 'Аксҳо ва тавсифи молҳо',
+        paragraphs: [
+          '11.1. Аксҳо ва хусусиятҳои молҳоро истеҳсолкунандагон ва таъминкунандагон пешниҳод кардаанд. Агар тавсиф аз мушаххасоти тасдиқкардаи менеҷер фарқ кунад, мушаххасот эътибор дорад.',
+          '11.2. Аксҳои заминавии растаниҳо дар сомона аз Unsplash гирифта шуда, тибқи иҷозатномаи Unsplash истифода мешаванд.',
+        ],
+      },
+      {
+        title: 'Тамос бо хизматрасонӣ',
+        paragraphs: [
+          '12.1. Ҳамаи саволҳо оид ба фармоиш, пардохт, расонидан ва баргардонидан тавассути WhatsApp-и M.Savdo, ки дар сомона нишон дода шудааст, ҳал карда мешаванд.',
+          '12.2. M.Savdo метавонад ин Қоидаҳоро нав кунад. Барои фармоиш таҳрире амал мекунад, ки ҳангоми тасдиқи он дар сомона нашр шудааст.',
+        ],
+      },
     ],
     confirmation: 'Қоидаҳо барои ҳамаи истифодабарандагони M.Savdo ҳатмӣ мебошанд',
     button: 'Фаҳмо, ба молҳо гузаштан',
@@ -118,7 +208,7 @@ const rulesCopy = {
   en: {
     label: 'Official service rules',
     title: 'M.SAVDO PURCHASE AND SERVICE TERMS',
-    edition: 'Version 1.1 · 2026 edition · For customers in the Republic of Tajikistan',
+    edition: 'Version 1.2 · December 2026 edition · For customers in the Republic of Tajikistan',
     important: 'Important service term',
     refundTitle: 'SECTION 6. REFUNDS',
     refundIntro: 'If an item cannot be supplied because it is unavailable from the manufacturer, has a detected defect, or the order is cancelled, the refund is issued only to the same bank account or card used by the customer for the original payment.',
@@ -164,6 +254,51 @@ const rulesCopy = {
           '5.2. Before sending the order to a personal manager, the customer confirms acceptance of these Terms.',
         ],
       },
+      {
+        title: 'Items in stock in Dushanbe',
+        paragraphs: [
+          '7.1. Items marked “In stock” are already in Dushanbe. They are usually handed over within 1 day after the order is confirmed on WhatsApp.',
+          '7.2. The time and method of handover (delivery or pickup) are agreed with the manager on WhatsApp.',
+        ],
+      },
+      {
+        title: 'Confirmation, payment, and cancellation',
+        paragraphs: [
+          '8.1. Sending the cart to WhatsApp is a request. The order is accepted once the manager confirms availability, price, and timing.',
+          '8.2. The price is fixed when the manager confirms the order and does not change after that.',
+          '8.3. Until the order is passed to the manufacturer, it can be cancelled free of charge by telling the manager on WhatsApp. Payments are refunded under Section 6.',
+          '8.4. Once the order is passed to the manufacturer, it cannot be cancelled, except for defects or a mismatch with the order.',
+        ],
+      },
+      {
+        title: 'Receiving and checking your order',
+        paragraphs: [
+          '9.1. When you receive the order, check the packaging, contents, color, and size. We recommend filming the unpacking.',
+          '9.2. Report a defect or mismatch to the manager on WhatsApp within 3 days of receipt, with photos or video.',
+          '9.3. The shade of an item may look slightly different on screen; this is not a mismatch.',
+        ],
+      },
+      {
+        title: 'Personal data',
+        paragraphs: [
+          '10.1. Your name, phone, and address are used only to place and deliver the order and are not shared with third parties other than delivery services.',
+          '10.2. So you do not have to type them again, the site stores them only in your browser on this device. Clearing the site data in your browser removes them.',
+        ],
+      },
+      {
+        title: 'Product photos and descriptions',
+        paragraphs: [
+          '11.1. Product photos and specifications come from manufacturers and suppliers. If a description differs from the specification confirmed by the manager, the confirmed specification applies.',
+          '11.2. Background plant photos on the site come from Unsplash and are used under the Unsplash License.',
+        ],
+      },
+      {
+        title: 'Contacting the service',
+        paragraphs: [
+          '12.1. All questions about orders, payment, delivery, and refunds are handled through the M.Savdo WhatsApp number shown on the site.',
+          '12.2. M.Savdo may update these Terms. An order is governed by the edition published on the site when the order is confirmed.',
+        ],
+      },
     ],
     confirmation: 'These rules apply to all M.Savdo service users',
     button: 'Got it, show products',
@@ -179,20 +314,43 @@ export const RulesView: React.FC<RulesViewProps> = ({ onBack, onOpenCart }) => {
   }, []);
   const copy = rulesCopy[language];
 
+  const sectionNumber = (index: number) => (index < 5 ? index + 1 : index + 2);
+  const refundBlock = (
+    <section key="refund" id="rules-6" className="scroll-mt-24 rounded-2xl border-2 border-[#e2ac1c] bg-amber-50/90 p-4 text-slate-900 sm:p-5">
+      <div className="flex items-start gap-3">
+        <div className="mt-0.5 shrink-0 rounded-xl bg-black p-2 text-[#f4c542]">
+          <AlertTriangle className="h-5 w-5" />
+        </div>
+        <div className="space-y-2">
+          <span className="inline-block rounded-full bg-black px-2.5 py-0.5 text-[10px] font-bold text-[#f4c542]">
+            {copy.important}
+          </span>
+          <h2 className="font-heading text-base font-extrabold text-slate-900 sm:text-lg">{copy.refundTitle}</h2>
+          <p className="text-sm font-semibold leading-relaxed">{copy.refundIntro}</p>
+          <ul className="list-disc space-y-1 pl-5 text-xs leading-relaxed text-slate-700">
+            {copy.refundItems.map((item) => <li key={item}>{item}</li>)}
+          </ul>
+        </div>
+      </div>
+    </section>
+  );
+
   return (
     <div className="mx-auto max-w-4xl py-4">
-      <div className="mb-5 flex items-center justify-between">
+      <div className="mb-4 flex items-center justify-between gap-3">
         <button
+          type="button"
           onClick={onBack}
-          className="inline-flex items-center gap-2 text-sm font-medium text-slate-600 transition-colors hover:text-emerald-700"
+          className="inline-flex min-h-10 items-center gap-2 rounded-full border border-slate-200 bg-white/80 px-3.5 text-sm font-semibold text-slate-700 backdrop-blur transition hover:border-[#e2ac1c] hover:text-slate-900"
         >
           <ArrowLeft className="h-4 w-4" />
           <span>{t('backToCatalog')}</span>
         </button>
         {onOpenCart && (
           <button
+            type="button"
             onClick={onOpenCart}
-            className="inline-flex items-center gap-2 rounded-lg bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-100"
+            className="inline-flex min-h-10 items-center gap-2 rounded-full bg-black px-3.5 text-xs font-bold text-[#f4c542] shadow-sm transition hover:bg-slate-900"
           >
             <ShoppingBasket className="h-4 w-4" />
             <span>{t('goToCart')}</span>
@@ -200,62 +358,58 @@ export const RulesView: React.FC<RulesViewProps> = ({ onBack, onOpenCart }) => {
         )}
       </div>
 
-      <div className="space-y-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-8">
-        <header className="border-b border-slate-200 pb-4">
-          <div className="mb-1 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-700">
+      <article className="anim-rise overflow-hidden rounded-3xl border border-slate-200/80 bg-white/90 shadow-[0_20px_50px_-30px_rgba(10,40,20,0.55)] backdrop-blur">
+        <header className="bg-black px-5 py-5 text-white sm:px-8 sm:py-7">
+          <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-[#f4c542]">
             <ShieldCheck className="h-4 w-4" />
             <span>{copy.label}</span>
           </div>
-          <h1 className="font-heading text-xl font-extrabold tracking-tight text-slate-900 sm:text-2xl">
-            {siteRules?.title || copy.title}
-          </h1>
-          <p className="mt-1 text-xs text-slate-500">{siteRules ? `Версия ${siteRules.version} · Редакция от ${siteRules.updatedAt}` : copy.edition}</p>
+          <h1 className="font-heading text-xl font-extrabold leading-tight tracking-tight sm:text-2xl">{copy.title}</h1>
+          <p className="mt-1.5 text-xs text-white/60">{copy.edition}</p>
         </header>
 
-        <section className="rounded-xl border border-red-300 bg-red-50 p-4 text-red-950 sm:p-5">
-          <div className="flex items-start gap-3">
-            <div className="mt-0.5 shrink-0 rounded-lg bg-red-100 p-2 text-red-600">
-              <AlertTriangle className="h-5 w-5" />
-            </div>
-            <div className="space-y-2">
-              <span className="rounded bg-red-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-red-700">
-                {copy.important}
-              </span>
-              <h2 className="font-heading text-base font-extrabold text-red-900 sm:text-lg">{copy.refundTitle}</h2>
-              <p className="text-sm font-semibold leading-relaxed">{copy.refundIntro}</p>
-              <ul className="list-disc space-y-1 pl-5 text-xs leading-relaxed text-red-800">
-                {copy.refundItems.map((item) => <li key={item}>{item}</li>)}
-              </ul>
-            </div>
-          </div>
-        </section>
-
-        <div className="space-y-5 text-sm leading-relaxed text-slate-700">
-          {siteRules ? <p className="whitespace-pre-wrap">{siteRules.body}</p> : copy.sections.map((section, index) => (
-            <section key={section.title} className="space-y-2">
-              <h3 className="flex items-center gap-2 text-base font-bold text-slate-900">
-                <span className="font-mono text-emerald-600">{String(index + 1).padStart(2, '0')}.</span>
-                <span>{section.title}</span>
-              </h3>
-              {section.paragraphs.map((paragraph) => <p key={paragraph}>{paragraph}</p>)}
+        <div className="space-y-6 p-5 sm:p-8">
+          {siteRules?.body && (
+            <section className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4 text-sm leading-relaxed text-slate-700">
+              <h2 className="mb-1 font-bold text-slate-900">{siteRules.title}</h2>
+              <p className="whitespace-pre-wrap">{siteRules.body}</p>
+              <p className="mt-2 text-xs text-slate-500">
+                {siteRules.version && `v${siteRules.version}`}{siteRules.updatedAt && ` · ${siteRules.updatedAt}`}{siteRules.changeNote && ` · ${siteRules.changeNote}`}
+              </p>
             </section>
-          ))}
-          {siteRules && <p className="text-xs text-slate-500">Изменения в редакции: {siteRules.changeNote}</p>}
-        </div>
+          )}
 
-        <footer className="flex flex-col items-center justify-between gap-4 border-t border-slate-200 pt-5 sm:flex-row">
-          <div className="flex items-center gap-2 text-xs text-slate-500">
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-            <span>{copy.confirmation}</span>
+          <div className="space-y-6 text-sm leading-relaxed text-slate-700">
+            {copy.sections.flatMap((section, index) => {
+              const number = sectionNumber(index);
+              const block = (
+                <section key={section.title} id={`rules-${number}`} className="scroll-mt-24 space-y-2">
+                  <h3 className="flex items-baseline gap-2.5 text-base font-bold text-slate-900">
+                    <span className="flex h-7 min-w-7 shrink-0 items-center justify-center rounded-lg bg-[#f4c542] px-1.5 text-xs font-black text-black">{number}</span>
+                    <span>{section.title}</span>
+                  </h3>
+                  {section.paragraphs.map((paragraph) => <p key={paragraph} className="pl-[2.375rem]">{paragraph}</p>)}
+                </section>
+              );
+              return index === 4 ? [block, refundBlock] : [block];
+            })}
           </div>
-          <button
-            onClick={onBack}
-            className="w-full rounded-xl bg-emerald-600 px-6 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-emerald-700 sm:w-auto"
-          >
-            {copy.button}
-          </button>
-        </footer>
-      </div>
+
+          <footer className="flex flex-col items-center justify-between gap-4 border-t border-slate-200 pt-5 sm:flex-row">
+            <div className="flex items-center gap-2 text-xs text-slate-500">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-[#b8860b]" />
+              <span>{copy.confirmation}</span>
+            </div>
+            <button
+              type="button"
+              onClick={onBack}
+              className="min-h-11 w-full rounded-xl bg-black px-6 text-sm font-bold text-[#f4c542] shadow-sm transition hover:bg-slate-900 active:scale-[0.99] sm:w-auto"
+            >
+              {copy.button}
+            </button>
+          </footer>
+        </div>
+      </article>
     </div>
   );
 };

@@ -7,6 +7,7 @@ import { ProductShareButton } from './ProductShareButton';
 import { cleanProductDescription, extractProductColorImages } from '../utils/productDescription';
 import { calculateQuantityDiscountedPriceTjs } from '../utils/pricing';
 import { orderableVariants, resolveVariant } from '../utils/productVariants';
+import { useSwipeTrack } from '../hooks/useSwipeTrack';
 
 interface ProductDetailModalProps {
   product: Product | null;
@@ -236,7 +237,6 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     [allGalleryImages, productVideos, product?.video_first]
   );
   const [selectedMediaIndex, setSelectedMediaIndex] = useState(0);
-  const galleryTouchStart = useRef<{ x: number; y: number } | null>(null);
   const zoomTouchStart = useRef<{ x: number; y: number } | null>(null);
   const edgeSwipeStart = useRef<{ x: number; y: number } | null>(null);
 
@@ -267,6 +267,9 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     ));
     setIsPhotoZoomed(false);
   };
+  const swipe = useSwipeTrack(mediaSlides.length, moveMedia);
+  const swipeStepRef = useRef(swipe.step);
+  swipeStepRef.current = swipe.step;
 
   const selectedColorImage = availableColors.find((color) => color.name === selectedColor)?.img;
 
@@ -328,6 +331,18 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     };
   }, [isPhotoZoomed, currentMedia, currentImage, allGalleryImages, mediaSlides]);
 
+  useEffect(() => {
+    if (!product || isPhotoZoomed) return;
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (event.key === 'ArrowLeft') swipeStepRef.current(-1);
+      if (event.key === 'ArrowRight') swipeStepRef.current(1);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [product, isPhotoZoomed]);
+
   if (!product) return null;
 
   const createCartItem = (): CartItem | null => {
@@ -376,7 +391,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
 
   return (
     <>
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-1 sm:p-4 bg-slate-900/70 backdrop-blur-md animate-fade-in">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-1 sm:p-4 bg-slate-900/70 backdrop-blur-md anim-fade">
       <div 
       className="bg-white rounded-2xl sm:rounded-3xl max-w-4xl w-full max-h-[98dvh] sm:max-h-[92vh] overflow-y-auto overscroll-contain shadow-2xl border border-slate-200/80 relative flex flex-col"
         onClick={(e) => e.stopPropagation()}
@@ -411,26 +426,28 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
           <div className="space-y-1.5 sm:space-y-3">
             {/* Главный блок показа */}
             <div
-              className="relative w-full aspect-square touch-pan-y overflow-hidden rounded-xl border border-slate-200/80 bg-slate-100 shadow-sm sm:rounded-2xl"
-              onTouchStart={(event) => {
-                const touch = event.touches[0];
-                galleryTouchStart.current = { x: touch.clientX, y: touch.clientY };
-              }}
-              onTouchEnd={(event) => {
-                const start = galleryTouchStart.current;
-                galleryTouchStart.current = null;
-                if (!start || edgeSwipeStart.current) return;
-                const touch = event.changedTouches[0];
-                const deltaX = touch.clientX - start.x;
-                const deltaY = touch.clientY - start.y;
-                if (Math.abs(deltaX) > 45 && Math.abs(deltaX) > Math.abs(deltaY)) {
-                  moveMedia(deltaX < 0 ? 1 : -1);
-                }
-              }}
+              className="relative w-full aspect-square touch-pan-y select-none overflow-hidden rounded-xl border border-slate-200/80 bg-slate-100 shadow-sm sm:rounded-2xl"
+              {...(mediaSlides.length > 1 ? swipe.viewportProps : {})}
             >
-              {currentMedia?.type === 'video' && onOpenVideoFeed ? (
+              {(() => {
+                const renderStaticSlide = (slide: typeof currentMedia) => (
+                  slide?.type === 'photo' ? (
+                    <>
+                      <img src={slide.src} alt="" referrerPolicy="no-referrer" draggable={false} className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover blur-xl" />
+                      <img src={slide.src} alt="" referrerPolicy="no-referrer" draggable={false} className="relative h-full w-full object-contain" />
+                    </>
+                  ) : (
+                    <div className="flex h-full w-full items-center justify-center bg-slate-950">
+                      {currentImage && <img src={currentImage} alt="" draggable={false} referrerPolicy="no-referrer" className="absolute inset-0 h-full w-full object-cover opacity-40 blur-sm" />}
+                      <span className="relative flex h-12 w-12 items-center justify-center rounded-full bg-[#f4c542] text-black shadow-lg"><Play className="ml-0.5 h-5 w-5 fill-current" /></span>
+                    </div>
+                  )
+                );
+                const currentSlide = (
+              currentMedia?.type === 'video' && onOpenVideoFeed ? (
                 <button type="button" onClick={() => onOpenVideoFeed(product.id)} className="absolute inset-0 z-10 flex items-center justify-center bg-slate-950/20" aria-label={t('videoReview')}>
-                  <span className="flex h-12 w-12 items-center justify-center rounded-full bg-emerald-500 text-slate-950 shadow-lg"><Play className="ml-0.5 h-5 w-5 fill-current" /></span>
+                  {currentImage && <img src={currentImage} alt="" draggable={false} referrerPolicy="no-referrer" className="absolute inset-0 -z-10 h-full w-full object-cover opacity-60 blur-sm" />}
+                  <span className="flex h-12 w-12 items-center justify-center rounded-full bg-[#f4c542] text-black shadow-lg"><Play className="ml-0.5 h-5 w-5 fill-current" /></span>
                 </button>
               ) : currentMedia?.type === 'video' ? (
                 (() => {
@@ -461,25 +478,37 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   );
                 })()
               ) : currentImage ? (
-                <>
+                <div className="relative h-full w-full cursor-zoom-in" onClick={openPhotoZoom}>
                   <img
                     src={currentMedia?.src || currentImage}
                     alt=""
                     aria-hidden="true"
+                    draggable={false}
                     referrerPolicy="no-referrer"
                     className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover blur-xl"
                   />
                   <img
                     src={currentMedia?.src || currentImage}
                     alt={product.title}
+                    draggable={false}
                     referrerPolicy="no-referrer"
-                    onClick={openPhotoZoom}
-                    className="relative h-full w-full cursor-zoom-in object-contain"
+                    className="relative h-full w-full object-contain"
                   />
-                </>
+                </div>
               ) : (
                 <div className="flex h-full items-center justify-center text-sm text-slate-500">{t('noPhoto')}</div>
-              )}
+              )
+                );
+                if (mediaSlides.length < 2) return currentSlide;
+                const count = mediaSlides.length;
+                return (
+                  <div {...swipe.trackProps}>
+                    <div className="relative h-full overflow-hidden" aria-hidden="true">{renderStaticSlide(mediaSlides[(selectedMediaIndex - 1 + count) % count])}</div>
+                    <div className="relative h-full overflow-hidden">{currentSlide}</div>
+                    <div className="relative h-full overflow-hidden" aria-hidden="true">{renderStaticSlide(mediaSlides[(selectedMediaIndex + 1) % count])}</div>
+                  </div>
+                );
+              })()}
               {currentMedia?.type !== 'video' && currentImage && (
                 <button
                   type="button"
@@ -493,12 +522,12 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
 
               {mediaSlides.length > 1 && (
                 <>
-                  <button type="button" onClick={() => moveMedia(-1)} aria-label={t('previousMedia')}
-                    className="absolute left-2 top-1/2 -translate-y-1/2 rounded-full bg-slate-950/70 p-2 text-white shadow-md hover:bg-slate-950">
+                  <button type="button" onClick={() => swipe.step(-1)} aria-label={t('previousMedia')}
+                    className="absolute left-2 top-1/2 -translate-y-1/2 rounded-full bg-black/60 p-2 text-white shadow-md backdrop-blur transition hover:bg-black hover:text-[#f4c542] active:scale-95">
                     <ChevronLeft className="h-5 w-5" />
                   </button>
-                  <button type="button" onClick={() => moveMedia(1)} aria-label={t('nextMedia')}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full bg-slate-950/70 p-2 text-white shadow-md hover:bg-slate-950">
+                  <button type="button" onClick={() => swipe.step(1)} aria-label={t('nextMedia')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full bg-black/60 p-2 text-white shadow-md backdrop-blur transition hover:bg-black hover:text-[#f4c542] active:scale-95">
                     <ChevronRight className="h-5 w-5" />
                   </button>
                   <span className="absolute bottom-2 right-2 rounded-md bg-slate-950/70 px-2 py-1 text-xs font-semibold text-white" aria-live="polite">
@@ -520,7 +549,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                     setIsPhotoZoomed(false);
                   }}
                   aria-label={`${t('videoReview')}${productVideos.length > 1 ? ` · ${productVideos.length}` : ''}`}
-                  className="absolute right-2 top-2 inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-2.5 py-1.5 text-[10px] font-bold text-white shadow-md transition hover:bg-emerald-700 active:scale-95"
+                  className="absolute left-12 top-2 inline-flex items-center gap-1.5 rounded-full bg-black/80 px-2.5 py-1.5 text-[10px] font-bold text-[#f4c542] shadow-md backdrop-blur transition hover:bg-black active:scale-95"
                 >
                   <Play className="h-3 w-3 fill-current" />
                   <span>{t('videoReview')}</span>

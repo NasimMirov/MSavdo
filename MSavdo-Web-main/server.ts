@@ -7645,14 +7645,35 @@ ${image ? `<img src="${escapeHtml(image)}" alt="" loading="lazy" width="320" hei
     const previous = page > 1 ? `<a href="/catalog/${page - 1}">Предыдущая страница</a>` : '';
     const next = page < pageCount ? `<a href="/catalog/${page + 1}">Следующая страница</a>` : '';
     const canonicalUrl = `${seoSiteUrl}/catalog/${page}`;
+    const itemListData = {
+      '@context': 'https://schema.org',
+      '@type': 'ItemList',
+      name: `Каталог товаров M.Savdo — страница ${page}`,
+      itemListElement: products.map((product, index) => ({
+        '@type': 'ListItem',
+        position: (page - 1) * SEO_SITEMAP_PAGE_SIZE + index + 1,
+        url: getPublicProductUrl(product.id, product.title),
+        name: limitStructuredText(cleanSearchText(product.title) || 'Товар', 150),
+      })),
+    };
+    const safeItemListData = JSON.stringify(itemListData).replace(/</g, '\\u003c');
+    const catalogTitle = page === 1
+      ? 'Купить товары в Таджикистане онлайн — каталог M.Savdo'
+      : `Купить товары в Таджикистане — каталог M.Savdo, страница ${page}`;
+    const catalogDescription = `Каталог M.Savdo (Маркази Савдо): купить товары онлайн с доставкой по Таджикистану и в наличии в Душанбе. Цены в сомони, заказ через WhatsApp. Страница ${page} из ${pageCount}.`;
     return res.type('html').set('Cache-Control', 'public, max-age=900').send(`<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Каталог товаров M.Savdo — страница ${page}</title>
-<meta name="description" content="Каталог товаров M.Savdo (Маркази Савдо) с доставкой в Таджикистан. Страница ${page}.">
+<title>${escapeHtml(catalogTitle)}</title>
+<meta name="description" content="${escapeHtml(catalogDescription)}">
 <link rel="canonical" href="${escapeHtml(canonicalUrl)}">
+${page > 1 ? `<link rel="prev" href="${escapeHtml(`${seoSiteUrl}/catalog/${page - 1}`)}">` : ''}${page < pageCount ? `<link rel="next" href="${escapeHtml(`${seoSiteUrl}/catalog/${page + 1}`)}">` : ''}
+<meta property="og:type" content="website"><meta property="og:site_name" content="M.Savdo"><meta property="og:locale" content="ru_RU">
+<meta property="og:title" content="${escapeHtml(catalogTitle)}"><meta property="og:description" content="${escapeHtml(catalogDescription)}">
+<meta property="og:url" content="${escapeHtml(canonicalUrl)}"><meta property="og:image" content="${escapeHtml(`${seoSiteUrl}/og-banner.jpg`)}">
+<script type="application/ld+json">${safeItemListData}</script>
 <style>body{margin:0;background:#f8fafc;color:#172033;font:16px/1.5 Arial,sans-serif}header{background:#f4c542;padding:14px 20px}header a{color:#111827;font-weight:800;text-decoration:none}main{max-width:1200px;margin:auto;padding:20px}.grid{list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px}.card{height:100%;display:flex;flex-direction:column;background:#fff;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;color:inherit;text-decoration:none}.card:hover{border-color:#eab308}.card img,.placeholder{width:100%;aspect-ratio:1;object-fit:contain;background:#f1f5f9}.placeholder{display:grid;place-items:center;color:#64748b}.card-content{display:flex;flex:1;flex-direction:column;gap:8px;padding:12px}.title{flex:1}.delivery{font-size:13px;color:#475569}nav a{margin-right:20px}@media(max-width:500px){main{padding:12px}.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.card-content{padding:8px;font-size:14px}}</style>
 </head><body><header><a href="/">M.Savdo — Маркази Савдо</a></header><main>
-<h1>Каталог товаров M.Savdo</h1><p>Страница ${page} из ${pageCount}.</p>
+<h1>Каталог товаров M.Savdo — купить онлайн в Таджикистане</h1><p>Товары в наличии в Душанбе и с доставкой по всему Таджикистану. Страница ${page} из ${pageCount}.</p>
 ${productLinks ? `<ul class="grid">${productLinks}</ul>` : '<p>Товары пока не опубликованы.</p>'}
 <nav aria-label="Страницы каталога">${previous}${next}</nav>
 <p><a href="/">Открыть витрину и поиск товаров</a></p></main></body></html>`);
@@ -7921,6 +7942,7 @@ app.get('/product/:id/:slug?', (req, res, next) => {
       '@type': 'Offer',
       priceCurrency: 'TJS',
       price: offerPrice,
+      itemCondition: 'https://schema.org/NewCondition',
       shippingDetails,
       hasMerchantReturnPolicy: returnPolicy,
       availability: product.delivery_type === 'stock'
@@ -7965,7 +7987,8 @@ app.get('/product/:id/:slug?', (req, res, next) => {
       '@type': 'BreadcrumbList',
       itemListElement: [
         { '@type': 'ListItem', position: 1, name: 'Главная', item: `${seoSiteUrl}/` },
-        { '@type': 'ListItem', position: 2, name: product.title, item: canonicalUrl },
+        { '@type': 'ListItem', position: 2, name: 'Каталог товаров', item: `${seoSiteUrl}/catalog/1` },
+        { '@type': 'ListItem', position: 3, name: limitStructuredText(cleanSearchText(product.title) || 'Товар', 150), item: canonicalUrl },
       ],
     };
     const whatsappPhone = String(db.prepare("SELECT value FROM settings WHERE key = 'whatsapp_phone'").get()?.value || '992444431');
@@ -8018,7 +8041,8 @@ app.get('/product/:id/:slug?', (req, res, next) => {
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${escapeHtml(searchTitle)}</title>
 <meta name="description" content="${escapeHtml(description)}"><link rel="canonical" href="${escapeHtml(canonicalUrl)}">
-<meta property="og:type" content="product"><meta property="og:title" content="${escapeHtml(searchTitle)}">
+<meta property="og:type" content="product"><meta property="og:site_name" content="M.Savdo"><meta property="og:locale" content="ru_RU"><meta property="og:title" content="${escapeHtml(searchTitle)}">
+${price > 0 ? `<meta property="product:price:amount" content="${escapeHtml(price)}"><meta property="product:price:currency" content="TJS">` : ''}
 <meta property="og:description" content="${escapeHtml(description)}"><meta property="og:url" content="${escapeHtml(canonicalUrl)}">
 <meta property="og:image" content="${escapeHtml(productImage)}"><meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="${escapeHtml(searchTitle)}"><meta name="twitter:description" content="${escapeHtml(description)}">

@@ -101,36 +101,56 @@ export function SettingsModal({ isOpen, onClose, onNavigate }: SettingsModalProp
 
   if (!isOpen) return null;
 
+  const navItems = [
+    { destination: 'video' as const, icon: <Video className="h-4 w-4" />, label: t('menuVideoFeed') },
+    { destination: 'faq' as const, icon: <CircleHelp className="h-4 w-4" />, label: t('menuFaq') },
+    { destination: 'rules' as const, icon: <Menu className="h-4 w-4" />, label: t('menuRules') },
+  ];
+
   return (
-    <div className="fixed inset-0 z-[100] flex items-end justify-center overscroll-contain bg-slate-950/65 sm:items-center sm:p-4" onClick={onClose}>
+    <div className="anim-fade fixed inset-0 z-[100] flex justify-end overscroll-contain bg-black/55" onClick={onClose}>
       <section ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="settings-title" onClick={(event) => event.stopPropagation()}
-        className="flex max-h-[calc(100dvh-env(safe-area-inset-top))] w-full max-w-xl flex-col overflow-hidden rounded-t-3xl bg-white text-slate-900 shadow-2xl sm:max-h-[calc(100dvh-2rem)] sm:rounded-3xl">
-        <div className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-100 px-4 pb-4 pt-[max(1rem,env(safe-area-inset-top))] sm:px-6 sm:pt-6">
-          <div>
-            <p className="mb-1 text-[10px] font-bold uppercase tracking-[0.18em] text-emerald-600">M.Savdo</p>
-            <h2 id="settings-title" className="text-xl font-extrabold tracking-tight">{t('settingsTitle')}</h2>
-            <p className="mt-1 text-xs text-slate-500">{t('feedbackHint')}</p>
+        className="menu-photo anim-sheet-right flex h-[100dvh] w-[min(100%,26rem)] flex-col overflow-hidden text-white shadow-[-20px_0_60px_-20px_rgba(0,0,0,0.8)] sm:border-l sm:border-[#f4c542]/30">
+        <div className="flex shrink-0 items-center justify-between gap-4 px-5 pb-4 pt-[max(1.25rem,env(safe-area-inset-top))]">
+          <div className="flex items-center gap-3">
+            <img src="/msavdo-logo.webp" alt="" width="40" height="40" className="h-10 w-10 rounded-xl border border-[#f4c542]/60 object-cover" />
+            <div>
+              <h2 id="settings-title" className="text-lg font-extrabold leading-tight tracking-tight text-white">{t('settingsTitle')}</h2>
+              <p className="text-xs text-[#f4c542]">M.Savdo</p>
+            </div>
           </div>
           <button ref={closeRef} type="button" onClick={onClose} aria-label={t('close')}
-            className="rounded-full border border-slate-200 p-2 text-slate-500 transition hover:bg-slate-100"><X className="h-5 w-5" /></button>
+            className="rounded-full border border-white/20 p-2 text-white/80 transition hover:border-[#f4c542] hover:text-[#f4c542]"><X className="h-5 w-5" /></button>
         </div>
 
-        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 py-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:px-6 sm:py-5">
-          <section className="rounded-2xl border border-slate-200 bg-slate-50/80 p-3.5">
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-600">{t('appearance')}</span>
-              <label className="text-xs font-medium text-slate-500">
+        <div className="min-h-0 flex-1 space-y-6 overflow-y-auto overscroll-contain px-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))]">
+          <nav aria-label={t('settingsTitle')} className="space-y-1.5">
+            {navItems.map((item, index) => (
+              <button key={item.destination} type="button" onClick={() => onNavigate?.(item.destination)}
+                style={{ animationDelay: `${80 + index * 60}ms` }}
+                className="anim-rise group flex min-h-12 w-full items-center gap-3 rounded-xl border border-white/10 bg-black/35 px-3.5 text-left text-sm font-semibold text-white transition hover:border-[#f4c542]/70 hover:bg-black/55 active:scale-[0.99]">
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#f4c542] text-black">{item.icon}</span>
+                <span className="flex-1">{item.label}</span>
+                <ChevronRight className="h-4 w-4 text-white/50 transition group-hover:translate-x-0.5 group-hover:text-[#f4c542]" />
+              </button>
+            ))}
+          </nav>
+
+          <section aria-labelledby="settings-appearance" className="space-y-2.5">
+            <div className="flex items-center justify-between gap-3">
+              <h3 id="settings-appearance" className="text-sm font-bold text-white">{t('appearance')}</h3>
+              <label className="text-xs font-medium">
                 <span className="sr-only">{t('language')}</span>
                 <select value={language} onChange={(event) => setLanguage(event.target.value as typeof language)}
-                  className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs">
+                  className="menu-field rounded-lg border border-white/20 px-2 py-1.5 text-xs">
                   <option value="ru">Русский</option><option value="tg">Тоҷикӣ</option><option value="en">English</option>
                 </select>
               </label>
             </div>
-            <div className="flex overflow-hidden rounded-lg border border-slate-300 bg-white">
+            <div className="grid grid-cols-3 gap-1 rounded-xl border border-white/15 bg-black/40 p-1">
               {(['system', 'light', 'dark'] as const).map((option) => (
                 <button key={option} type="button" onClick={() => setTheme(option)} aria-pressed={theme === option}
-                  className={`flex min-w-0 flex-1 items-center justify-center gap-1 border-l border-slate-200 px-1.5 py-2 text-[11px] font-semibold transition first:border-l-0 ${theme === option ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'}`}>
+                  className={`flex min-w-0 items-center justify-center gap-1 rounded-lg px-1.5 py-2 text-[11px] font-semibold transition ${theme === option ? 'bg-[#f4c542] text-black shadow' : 'text-white/75 hover:text-white'}`}>
                   {option === 'system' ? <Menu className="h-3.5 w-3.5" /> : option === 'light' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
                   <span className="truncate">{option === 'system' ? t('systemTheme') : option === 'light' ? t('lightTheme') : t('darkTheme')}</span>
                 </button>
@@ -138,51 +158,37 @@ export function SettingsModal({ isOpen, onClose, onNavigate }: SettingsModalProp
             </div>
           </section>
 
-          <section>
-            <div className="mb-2 flex items-center gap-2">
-              <LifeBuoy className="h-4 w-4 text-emerald-600" />
-              <h3 className="text-sm font-bold">{t('feedbackHint')}</h3>
+          <section aria-labelledby="settings-feedback-title" className="space-y-2.5">
+            <div className="flex items-center gap-2">
+              <LifeBuoy className="h-4 w-4 text-[#f4c542]" />
+              <h3 id="settings-feedback-title" className="text-sm font-bold text-white">{t('feedbackHint')}</h3>
             </div>
-            <div className="divide-y divide-slate-100 border-y border-slate-200">
+            <div className="flex flex-wrap gap-1.5">
               {feedbackActions.map((action) => (
                 <button key={action.mode} type="button" onClick={() => setMode(action.mode)} aria-pressed={feedbackMode === action.mode}
-                  className={`flex min-h-10 w-full items-center gap-2 px-1 text-left text-xs font-medium transition ${feedbackMode === action.mode ? 'text-slate-950' : 'text-slate-600 hover:text-slate-900'}`}>
-                  <span className={feedbackMode === action.mode ? 'text-amber-700' : 'text-slate-500'}>{action.icon}</span>
-                  <span className="flex-1">{action.title}</span>
-                  {feedbackMode === action.mode && <CheckCircle2 className="h-4 w-4 text-amber-700" />}
+                  className={`inline-flex min-h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition ${feedbackMode === action.mode ? 'border-[#f4c542] bg-[#f4c542] text-black' : 'border-white/20 bg-black/30 text-white/80 hover:border-white/40'}`}>
+                  {action.icon}{action.title}
                 </button>
               ))}
             </div>
 
-            <form onSubmit={submit} className="mt-3 border-t border-slate-200 pt-3">
-              <div className="mb-2 flex items-center justify-between gap-3">
-                <label htmlFor="settings-feedback" className="text-sm font-bold">{feedbackActions.find((action) => action.mode === feedbackMode)?.description}</label>
-                <span className="text-[10px] font-semibold text-slate-400">{valueForMode.length}/2000</span>
+            <form onSubmit={submit} className="space-y-2">
+              <div className="flex items-center justify-between gap-3">
+                <label htmlFor="settings-feedback" className="text-xs font-semibold text-white/80">{feedbackActions.find((action) => action.mode === feedbackMode)?.description}</label>
+                <span className="text-[10px] font-semibold text-white/50">{valueForMode.length}/2000</span>
               </div>
               <textarea id="settings-feedback" disabled={sending} value={valueForMode} onChange={(event) => setValueForMode(event.target.value)} maxLength={2000}
                 rows={4} placeholder={feedbackMode === 'error' ? t('errorReportPlaceholder') : undefined}
-                className="w-full resize-y rounded-lg border border-slate-300 bg-white p-3 text-sm outline-none transition placeholder:text-slate-400 focus:border-slate-500 focus:ring-2 focus:ring-slate-200" />
-              {status && <p role="status" className={`mt-2 flex items-center gap-1.5 text-xs font-semibold ${status === 'success' ? 'text-emerald-700' : 'text-red-700'}`}>
+                className="menu-field w-full resize-y rounded-xl border border-white/20 p-3 text-sm outline-none transition focus:border-[#f4c542]" />
+              {status && <p role="status" className={`flex items-center gap-1.5 text-xs font-semibold ${status === 'success' ? 'text-[#86efac]' : 'text-[#fca5a5]'}`}>
                 {status === 'success' && <CheckCircle2 className="h-3.5 w-3.5" />}
                 {t(status === 'success' ? 'feedbackSuccess' : status === 'required' ? 'feedbackRequired' : 'feedbackError')}
               </p>}
-              <button type="submit" disabled={sending} className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-3 py-2.5 text-sm font-bold text-white transition hover:bg-slate-700 disabled:opacity-50">
+              <button type="submit" disabled={sending} className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#f4c542] px-3 text-sm font-bold text-black transition hover:brightness-105 active:scale-[0.99] disabled:opacity-50">
                 <Send className="h-4 w-4" />{sending ? t('feedbackSending') : t('feedbackSend')}
               </button>
             </form>
           </section>
-
-          <nav aria-label={t('settingsTitle')} className="border-t border-slate-200 pt-2">
-            {[
-              { destination: 'video' as const, icon: <Video className="h-4 w-4" />, label: t('menuVideoFeed') },
-              { destination: 'faq' as const, icon: <CircleHelp className="h-4 w-4" />, label: t('menuFaq') },
-              { destination: 'rules' as const, icon: <Menu className="h-4 w-4" />, label: t('menuRules') },
-            ].map((item) => (
-              <button key={item.destination} type="button" onClick={() => onNavigate?.(item.destination)} className="flex min-h-10 w-full items-center gap-3 border-b border-slate-100 px-1 text-left text-sm font-medium text-slate-700 transition hover:bg-slate-50 active:bg-slate-100">
-                <span className="text-slate-500">{item.icon}</span><span className="flex-1">{item.label}</span><ChevronRight className="h-4 w-4 text-slate-400" />
-              </button>
-            ))}
-          </nav>
         </div>
       </section>
     </div>
