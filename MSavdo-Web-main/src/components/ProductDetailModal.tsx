@@ -467,7 +467,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   }
                   return (
                     <video
-                      src={/^https:\/\/[^/]*(taobao|alicdn|tbcdn|1688|tmall|alibaba|aliyuncs)\./i.test(targetVideo) ? apiUrl(`/api/video-proxy?url=${encodeURIComponent(targetVideo)}`) : targetVideo}
+                      src={product.video_cdn?.[targetVideo] || (/^https:\/\/[^/]*(taobao|alicdn|tbcdn|1688|tmall|alibaba|aliyuncs)\./i.test(targetVideo) ? apiUrl(`/api/video-proxy?url=${encodeURIComponent(targetVideo)}`) : targetVideo)}
                       preload="metadata"
                       controls
                       autoPlay

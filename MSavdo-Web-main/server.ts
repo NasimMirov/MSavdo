@@ -21,6 +21,7 @@ import { normalizeImportVariants } from './src/utils/importVariants.js';
 import { importVariantInstructions } from './src/utils/importAiPrompt.js';
 import { calculatePromotions } from './src/utils/promotions.js';
 import { shuffleVideoItems } from './src/utils/videoShuffle.js';
+import { isMirrorableVideoUrl, nextVideoMirrorAttemptAt, videoMirrorKey, videoMirrorPublicUrl } from './src/utils/videoMirror.js';
 import type { Promotion } from './src/utils/promotions.js';
 import { requestTokenPlanChat, requestTokenPlanSuggestion } from './src/utils/tokenPlan.js';
 import { proofreadDescriptionSegments } from './src/utils/descriptionProofread.js';
@@ -3128,6 +3129,7 @@ app.get('/api/products', (req, res) => {
         delivery_type: p.delivery_type === 'stock' ? 'stock' : 'order',
         availability: p.delivery_type === 'stock' ? 'stock' : 'order',
         video_urls: normalizeVideoUrls(p.video_urls, p.youtube_url || p.video_url || ''),
+        video_cdn: videoCdnMap(normalizeVideoUrls(p.video_urls, p.youtube_url || p.video_url || '')),
         youtube_url: p.youtube_url || p.video_url || '',
         video_url: p.youtube_url || p.video_url || '',
         min_price_tjs: minPrice,
@@ -3231,6 +3233,7 @@ app.get('/api/products/:id', (req, res) => {
         delivery_type: product.delivery_type === 'stock' ? 'stock' : 'order',
         availability: product.delivery_type === 'stock' ? 'stock' : 'order',
         video_urls: normalizeVideoUrls(product.video_urls, product.youtube_url || product.video_url || ''),
+        video_cdn: videoCdnMap(normalizeVideoUrls(product.video_urls, product.youtube_url || product.video_url || '')),
         video_url: product.youtube_url || product.video_url || '',
         youtube_url: product.youtube_url || product.video_url || '',
         specifications,
@@ -3527,6 +3530,7 @@ app.get('/api/products/:id/related', (req, res) => {
           })),
           delivery_type: candidate.delivery_type || 'order',
           video_urls: normalizeVideoUrls(candidate.video_urls, candidate.youtube_url || candidate.video_url || ''),
+          video_cdn: videoCdnMap(normalizeVideoUrls(candidate.video_urls, candidate.youtube_url || candidate.video_url || '')),
           youtube_url: candidate.youtube_url || candidate.video_url || '',
           video_url: candidate.youtube_url || candidate.video_url || '',
         });
@@ -6084,7 +6088,7 @@ app.get('/api/site-content', (_req, res) => {
   return res.json(readSiteContent());
 });
 
-app.get('/api/videos', (req, res) => {
+app.get('/api/videos', async (req, res) => {
   const requestedLimit = Number(req.query.limit);
   const requestedOffset = Number(req.query.offset);
   const requestedSeed = typeof req.query.seed === 'string' ? req.query.seed : '';
@@ -6138,7 +6142,14 @@ app.get('/api/videos', (req, res) => {
     });
     const shuffledVideos = shuffleVideoItems(videos, seed, (item) => `${item.product.id}:${item.src}`);
     const page = shuffledVideos.slice(offset, offset + limit);
-    return res.json({ videos: page, hasMore: offset + page.length < shuffledVideos.length, nextOffset: offset + page.length });
+    // Direct signed CDN links: the browser skips the slow Taobao redirect. `source` stays as a fallback.
+    const resolvedPage = await Promise.all(page.map(async (item) => {
+      const mirrored = mirroredVideoUrls.get(item.src);
+      if (mirrored) return { ...item, src: mirrored, source: item.src };
+      const direct = await resolveDirectVideoUrl(item.src, 2500);
+      return direct === item.src ? item : { ...item, src: direct, source: item.src };
+    }));
+    return res.json({ videos: resolvedPage, hasMore: offset + page.length < shuffledVideos.length, nextOffset: offset + page.length });
   } catch (error) {
     console.error('[Public Videos]', error);
     return res.status(500).json({ error: 'Не удалось загрузить видео.' });
@@ -6505,6 +6516,7 @@ app.post('/api/search-by-image', imageSearchRateLimiter, async (req, res) => {
         delivery_type: p.delivery_type === 'stock' ? 'stock' : 'order',
         availability: p.delivery_type === 'stock' ? 'stock' : 'order',
         video_urls: normalizeVideoUrls(p.video_urls, p.youtube_url || p.video_url || ''),
+        video_cdn: videoCdnMap(normalizeVideoUrls(p.video_urls, p.youtube_url || p.video_url || '')),
         youtube_url: p.youtube_url || p.video_url || '',
         video_url: p.youtube_url || p.video_url || '',
         min_price_tjs: minPrice === Infinity ? 0 : minPrice,
@@ -6588,7 +6600,7 @@ function isAllowedVideoHost(url: URL): boolean {
     && VIDEO_PROXY_HOSTS.some((host) => url.hostname === host || url.hostname.endsWith(`.${host}`));
 }
 
-async function fetchVideoProxyTarget(url: URL, headers: Record<string, string>): Promise<http.IncomingMessage> {
+async function fetchVideoProxyTarget(url: URL, headers: Record<string, string>, timeoutMs = 8000): Promise<http.IncomingMessage> {
   const addresses = await dns.lookup(url.hostname, { all: true, verbatim: true });
   if (!addresses.length || addresses.some(({ address }) => !isPublicIpAddress(address))) {
     throw new Error('Video proxy host resolved to a non-public address');
@@ -6601,7 +6613,7 @@ async function fetchVideoProxyTarget(url: URL, headers: Record<string, string>):
         else callback(null, address.address, address.family);
       };
       return await new Promise<http.IncomingMessage>((resolve, reject) => {
-        const request = https.get(url, { lookup: pinnedLookup, headers, timeout: 8000 }, resolve);
+        const request = https.get(url, { lookup: pinnedLookup, headers, timeout: timeoutMs }, resolve);
         request.on('timeout', () => request.destroy(new Error('Video proxy request timed out')));
         request.on('error', reject);
       });
@@ -6612,9 +6624,197 @@ async function fetchVideoProxyTarget(url: URL, headers: Record<string, string>):
   throw lastError || new Error('Video proxy request failed');
 }
 
+const VIDEO_PROXY_HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36',
+  Referer: 'https://detail.1688.com/',
+};
+// Mainland alicdn nodes refuse connections from the server, so it only resolves links
+// and the browser downloads the video directly from the CDN.
+const unreachableVideoHosts = new Map<string, number>();
+const directVideoUrlCache = new Map<string, { url: string; expiresAt: number }>();
+const pendingDirectVideoUrls = new Map<string, Promise<string>>();
+
+function isVideoHostUnreachable(host: string): boolean {
+  const until = unreachableVideoHosts.get(host);
+  if (!until) return false;
+  if (until > Date.now()) return true;
+  unreachableVideoHosts.delete(host);
+  return false;
+}
+
+/** Signed links carry auth_key=<expiry>-…; keep them until 10 minutes before expiry. */
+function directVideoUrlExpiry(url: URL): number {
+  const expiry = Number(/^(\d{10})-/.exec(url.searchParams.get('auth_key') || '')?.[1]) * 1000;
+  const cap = Date.now() + 30 * 60 * 1000;
+  return Number.isFinite(expiry) && expiry > 0 ? Math.min(cap, expiry - 10 * 60 * 1000) : Date.now() + 20 * 60 * 1000;
+}
+
+/** Resolves a Taobao play link to the signed CDN file link without downloading it. */
+async function resolveDirectVideoUrl(src: string, timeoutMs = 2500): Promise<string> {
+  let target: URL;
+  try {
+    target = new URL(src);
+  } catch {
+    return src;
+  }
+  if (!isAllowedVideoHost(target) || !/(^|\.)video\.taobao\.com$/i.test(target.hostname)) return src;
+  const cached = directVideoUrlCache.get(src);
+  if (cached && cached.expiresAt > Date.now()) return cached.url;
+  let pending = pendingDirectVideoUrls.get(src);
+  if (!pending) {
+    pending = (async () => {
+      try {
+        const upstream = await fetchVideoProxyTarget(target, { ...VIDEO_PROXY_HEADERS, Range: 'bytes=0-0' }, 4000);
+        upstream.destroy();
+        const location = upstream.headers.location;
+        if (!location || !upstream.statusCode || upstream.statusCode < 300 || upstream.statusCode >= 400) return src;
+        const direct = new URL(location, target);
+        if (!isAllowedVideoHost(direct)) return src;
+        const expiresAt = directVideoUrlExpiry(direct);
+        if (expiresAt > Date.now()) {
+          if (directVideoUrlCache.size > 2000) directVideoUrlCache.clear();
+          directVideoUrlCache.set(src, { url: direct.toString(), expiresAt });
+        }
+        return direct.toString();
+      } catch {
+        return src;
+      } finally {
+        pendingDirectVideoUrls.delete(src);
+      }
+    })();
+    pendingDirectVideoUrls.set(src, pending);
+  }
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<string>((resolve) => { timer = setTimeout(() => resolve(src), timeoutMs); });
+  try {
+    return await Promise.race([pending, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// --- Copies of product videos in Cloudflare R2 (deploy/cloudflare/video-worker) ---
+// The server only tells the worker what to copy; the video bytes never touch this disk.
+db.exec(`CREATE TABLE IF NOT EXISTS video_mirrors (
+  source_url TEXT PRIMARY KEY,
+  object_key TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at INTEGER NOT NULL DEFAULT 0,
+  size_bytes INTEGER,
+  last_error TEXT,
+  updated_at INTEGER NOT NULL DEFAULT 0
+)`);
+
+const VIDEO_CDN_BASE_URL = (process.env.VIDEO_CDN_BASE_URL || '').trim().replace(/\/+$/, '');
+const VIDEO_MIRROR_WORKER_URL = (process.env.VIDEO_MIRROR_WORKER_URL || '').trim().replace(/\/+$/, '');
+const VIDEO_MIRROR_SECRET = (process.env.VIDEO_MIRROR_SECRET || '').trim();
+const isVideoMirrorEnabled = Boolean(VIDEO_CDN_BASE_URL && VIDEO_MIRROR_WORKER_URL && VIDEO_MIRROR_SECRET.length >= 24);
+const mirroredVideoUrls = new Map<string, string>();
+
+if (isVideoMirrorEnabled) {
+  const doneMirrors = db.prepare("SELECT source_url, object_key FROM video_mirrors WHERE status = 'done'").all() as Array<{ source_url: string; object_key: string }>;
+  for (const row of doneMirrors) mirroredVideoUrls.set(row.source_url, videoMirrorPublicUrl(VIDEO_CDN_BASE_URL, row.object_key));
+}
+
+/** R2 links for the videos that are already copied, keyed by the original link. */
+function videoCdnMap(sources: string[]): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const src of sources) {
+    const cdnUrl = mirroredVideoUrls.get(src);
+    if (cdnUrl) result[src] = cdnUrl;
+  }
+  return result;
+}
+
+async function callVideoWorker(pathWithQuery: string, init: { method: string; body?: string }): Promise<any> {
+  const response = await fetch(`${VIDEO_MIRROR_WORKER_URL}${pathWithQuery}`, {
+    method: init.method,
+    body: init.body,
+    headers: { Authorization: `Bearer ${VIDEO_MIRROR_SECRET}`, ...(init.body ? { 'Content-Type': 'application/json' } : {}) },
+    signal: AbortSignal.timeout(180_000),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(String(data?.error || `worker answered ${response.status}`));
+  return data;
+}
+
+async function mirrorProductVideo(row: { source_url: string; object_key: string; attempts: number }): Promise<void> {
+  try {
+    // Taobao play links are resolved here (fast from this server); the worker downloads the file.
+    const direct = await resolveDirectVideoUrl(row.source_url, 8000);
+    const result = await callVideoWorker('/ingest', { method: 'POST', body: JSON.stringify({ url: direct, key: row.object_key }) });
+    db.prepare("UPDATE video_mirrors SET status = 'done', size_bytes = ?, last_error = NULL, updated_at = ? WHERE source_url = ?")
+      .run(Number(result?.size) || null, Date.now(), row.source_url);
+    mirroredVideoUrls.set(row.source_url, videoMirrorPublicUrl(VIDEO_CDN_BASE_URL, row.object_key));
+  } catch (error) {
+    const attempts = row.attempts + 1;
+    const message = error instanceof Error ? error.message : String(error);
+    db.prepare("UPDATE video_mirrors SET status = 'failed', attempts = ?, next_attempt_at = ?, last_error = ?, updated_at = ? WHERE source_url = ?")
+      .run(attempts, nextVideoMirrorAttemptAt(attempts), message.slice(0, 300), Date.now(), row.source_url);
+    console.warn('[Video mirror]', row.source_url.slice(0, 120), message);
+  }
+}
+
+let videoMirrorPassRunning = false;
+/** Finds product videos without a copy, copies them, and removes copies nobody uses. */
+async function runVideoMirrorPass(): Promise<void> {
+  if (!isVideoMirrorEnabled || videoMirrorPassRunning) return;
+  videoMirrorPassRunning = true;
+  try {
+    const products = db.prepare('SELECT status, video_url, video_urls, youtube_url FROM products').all() as Array<{
+      status: string | null; video_url: string | null; video_urls: string | null; youtube_url: string | null;
+    }>;
+    const referenced = new Set<string>();
+    const active = new Set<string>();
+    for (const product of products) {
+      for (const src of normalizeVideoUrls(product.video_urls, product.youtube_url || product.video_url || '')) {
+        if (!isMirrorableVideoUrl(src)) continue;
+        referenced.add(src);
+        if (product.status !== 'deleted') active.add(src);
+      }
+    }
+
+    const now = Date.now();
+    const register = db.prepare('INSERT OR IGNORE INTO video_mirrors (source_url, object_key, updated_at) VALUES (?, ?, ?)');
+    for (const src of active) register.run(src, videoMirrorKey(src), now);
+
+    // Deleted products (soft-deleted ones keep their copy so a restore plays at once).
+    const stored = db.prepare('SELECT source_url, object_key, status FROM video_mirrors').all() as Array<{ source_url: string; object_key: string; status: string }>;
+    const forget = db.prepare('DELETE FROM video_mirrors WHERE source_url = ?');
+    for (const row of stored) {
+      if (referenced.has(row.source_url)) continue;
+      try {
+        if (row.status === 'done') await callVideoWorker(`/object?key=${encodeURIComponent(row.object_key)}`, { method: 'DELETE' });
+        forget.run(row.source_url);
+        mirroredVideoUrls.delete(row.source_url);
+      } catch (error) {
+        console.warn('[Video mirror] cleanup', error instanceof Error ? error.message : error);
+      }
+    }
+
+    const due = db.prepare("SELECT source_url, object_key, attempts FROM video_mirrors WHERE status != 'done' AND next_attempt_at <= ? ORDER BY attempts ASC, updated_at ASC LIMIT 20")
+      .all(now) as Array<{ source_url: string; object_key: string; attempts: number }>;
+    for (const row of due) {
+      if (active.has(row.source_url)) await mirrorProductVideo(row);
+    }
+  } catch (error) {
+    console.error('[Video mirror]', error);
+  } finally {
+    videoMirrorPassRunning = false;
+  }
+}
+
+if (isVideoMirrorEnabled) {
+  // New imports are picked up within a minute, without any action in the admin panel.
+  setTimeout(() => { void runVideoMirrorPass(); }, 20_000);
+  setInterval(() => { void runVideoMirrorPass(); }, 60_000);
+}
+
 const videoProxyRateLimiter = rateLimit({
   windowMs: 60 * 1000,
-  limit: 20,
+  // A video player makes several range requests per video, and the feed preloads neighbours.
+  limit: 120,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
 });
@@ -6631,17 +6831,28 @@ app.get('/api/video-proxy', videoProxyRateLimiter, async (req, res) => {
     }
     if (!isAllowedVideoHost(target)) return res.status(400).end();
 
-    const headers: Record<string, string> = {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36',
-      Referer: 'https://detail.1688.com/',
-    };
+    const headers: Record<string, string> = { ...VIDEO_PROXY_HEADERS };
     if (typeof req.headers.range === 'string') headers.Range = req.headers.range;
+    const redirectToBrowser = (url: string) => {
+      res.status(302).setHeader('Location', url);
+      res.setHeader('Cache-Control', 'private, max-age=60');
+      return res.end();
+    };
+    const direct = await resolveDirectVideoUrl(target.toString(), 4000);
+    if (direct !== target.toString()) target = new URL(direct);
 
     const originalTarget = target.toString();
     fallbackTarget = originalTarget;
     let upstream: http.IncomingMessage | null = null;
     for (let hop = 0; hop < 4; hop++) {
-      upstream = await fetchVideoProxyTarget(target, headers);
+      // The browser can reach this CDN node, the server cannot: send the browser there at once.
+      if (isVideoHostUnreachable(target.hostname)) return redirectToBrowser(target.toString());
+      try {
+        upstream = await fetchVideoProxyTarget(target, headers, 4000);
+      } catch (error) {
+        unreachableVideoHosts.set(target.hostname, Date.now() + 30 * 60 * 1000);
+        throw error;
+      }
       const location = upstream.headers.location;
       if (upstream.statusCode && upstream.statusCode >= 300 && upstream.statusCode < 400) {
         upstream.resume();

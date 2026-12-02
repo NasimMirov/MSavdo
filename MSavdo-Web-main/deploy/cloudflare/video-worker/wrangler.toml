@@ -1,0 +1,12 @@
+name = "msavdo-video"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "msavdo-videos"
+
+# The MIRROR_SECRET secret is set with: npx wrangler secret put MIRROR_SECRET
+# A custom domain for playback can be added later in the Cloudflare dashboard
+# (Workers → msavdo-video → Settings → Domains & Routes).

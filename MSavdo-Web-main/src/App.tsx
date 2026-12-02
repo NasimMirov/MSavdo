@@ -14,6 +14,7 @@ import { useI18n } from './i18n';
 import { addCartItem, mergeCartItems, MAX_CART_QUANTITY } from './utils/cart';
 import { readInitialCatalogCache, writeInitialCatalogCache } from './utils/catalogCache';
 import { shuffleVideoItems } from './utils/videoShuffle';
+import { videoOrigins, videoPreload, videoSourceCandidates } from './utils/videoSources';
 import {
   Search,
   ShoppingBasket,
@@ -47,7 +48,8 @@ type VideoFeedProduct = Pick<Product, 'id' | 'title' | 'main_image' | 'images' |
   variant_count?: number;
 };
 
-type VideoFeedItem = { product: VideoFeedProduct; src: string };
+// `src` is the direct CDN link when the server could resolve it, `source` the original link.
+type VideoFeedItem = { product: VideoFeedProduct; src: string; source?: string };
 
 function findCategoryById(categories: Category[], id: number | null): Category | null {
   if (id === null) return null;
@@ -59,11 +61,7 @@ function findCategoryById(categories: Category[], id: number | null): Category |
   return null;
 }
 
-const isRemoteVideoSource = (src: string) => /^https:\/\/[^/]*(taobao|alicdn|tbcdn|1688|tmall|alibaba|aliyuncs)\./i.test(src);
-
-const getVideoSource = (src: string) => isRemoteVideoSource(src)
-  ? apiUrl(`/api/video-proxy?url=${encodeURIComponent(src)}`)
-  : src;
+const proxiedVideoUrl = (src: string) => apiUrl(`/api/video-proxy?url=${encodeURIComponent(src)}`);
 
 function categoryHasDescendant(category: Category, id: number | null): boolean {
   return category.id === id || (category.subcategories || []).some((child) => categoryHasDescendant(child, id));
@@ -93,6 +91,8 @@ function VideoFeed({ products, initialProductId, onOpenProduct, onBack }: { prod
   const [transitioning, setTransitioning] = useState(false);
   const [mediaState, setMediaState] = useState<'loading' | 'ready' | 'blocked' | 'error'>('loading');
   const [showControls, setShowControls] = useState(false);
+  // Which playback candidate each video is on (direct link → original link → proxy).
+  const [sourceAttempts, setSourceAttempts] = useState<Record<string, number>>({});
   const videoRefs = useRef<Array<HTMLVideoElement | null>>([]);
   const touchStart = useRef<{ y: number; x: number; time: number } | null>(null);
   const swipeConsumed = useRef(false);
@@ -124,7 +124,10 @@ function VideoFeed({ products, initialProductId, onOpenProduct, onBack }: { prod
 
   const fallbackVideos = products.flatMap((product) => {
     const sources = [...new Set([...(Array.isArray(product.video_urls) ? product.video_urls : []), product.video_url || '', product.youtube_url || ''].map((url) => url.trim()).filter(Boolean))];
-    return sources.map((src) => ({ product, src }));
+    return sources.map((src) => {
+      const cdnUrl = product.video_cdn?.[src];
+      return { product, src: cdnUrl || src, source: cdnUrl ? src : undefined as string | undefined };
+    });
   });
   const videos = feedVideos?.length
     ? feedVideos
@@ -145,17 +148,25 @@ function VideoFeed({ products, initialProductId, onOpenProduct, onBack }: { prod
   }, [activeIndex, galleryImages.length]);
 
   useEffect(() => {
-    setMediaState('loading');
     setShowControls(false);
+  }, [activeIndex]);
+
+  useEffect(() => {
+    const activeVideo = videoRefs.current[activeIndex];
+    // A preloaded next video is already buffered: show it at once, without a spinner.
+    setMediaState(activeVideo && activeVideo.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA ? 'ready' : 'loading');
     videoRefs.current.forEach((video, index) => {
       if (!video) return;
       video.playbackRate = playbackRate;
       video.muted = muted;
-      video.preload = index === activeIndex || index === activeIndex + 1 ? 'auto' : index === activeIndex - 1 ? 'metadata' : 'none';
-      if (index === activeIndex && playing && video.readyState >= HTMLMediaElement.HAVE_METADATA) {
-        void video.play().catch(() => {
-          setPlaying(false);
-          setMediaState('blocked');
+      video.preload = videoPreload(index, activeIndex);
+      if (index === activeIndex && playing) {
+        // Ask to play right away: the browser starts as soon as the first frames arrive.
+        void video.play().catch((error: unknown) => {
+          if (error instanceof DOMException && error.name === 'NotAllowedError') {
+            setPlaying(false);
+            setMediaState('blocked');
+          }
         });
       } else if (index !== activeIndex) {
         video.pause();
@@ -163,6 +174,19 @@ function VideoFeed({ products, initialProductId, onOpenProduct, onBack }: { prod
       }
     });
   }, [activeIndex, videos.length, playbackRate, muted, playing]);
+
+  // Open connections to the video CDN before the video elements ask for data.
+  const upcomingSources = videos.slice(activeIndex, activeIndex + 4).map((item) => item.src).join('\n');
+  useEffect(() => {
+    const links = videoOrigins(upcomingSources.split('\n')).map((origin) => {
+      const link = document.createElement('link');
+      link.rel = 'preconnect';
+      link.href = origin;
+      document.head.appendChild(link);
+      return link;
+    });
+    return () => links.forEach((link) => link.remove());
+  }, [upcomingSources]);
 
   useEffect(() => {
     if (!initialProductId || !videos.length) return;
@@ -228,14 +252,17 @@ function VideoFeed({ products, initialProductId, onOpenProduct, onBack }: { prod
   if (videos.length === 0) return <section className="mx-auto max-w-2xl py-6"><button type="button" onClick={onBack} className="mb-4 text-sm font-semibold text-slate-600">← Каталог</button><p className="text-center text-sm text-slate-500">Видео пока нет.</p></section>;
 
   const windowStart = Math.max(0, activeIndex - 1);
-  const windowEnd = Math.min(videos.length, activeIndex + 2);
+  const windowEnd = Math.min(videos.length, activeIndex + 3);
   const visibleVideos = videos.slice(windowStart, windowEnd).map((item, offset) => ({ ...item, index: windowStart + offset }));
 
   return <section className="relative h-[100dvh] min-h-0 w-full overflow-hidden bg-slate-950 sm:mx-auto sm:max-w-2xl sm:rounded-none">
     <div className="h-full overflow-hidden overscroll-none touch-pan-y" tabIndex={0} onWheel={handleWheel} onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd}
       onKeyDown={(event) => { if (event.key === 'ArrowDown' || event.key === 'PageDown') { event.preventDefault(); move(1); } if (event.key === 'ArrowUp' || event.key === 'PageUp') { event.preventDefault(); move(-1); } }}>
       <div className="relative h-full w-full">
-        {visibleVideos.map(({ product, src, index }) => {
+        {visibleVideos.map(({ product, src, source, index }) => {
+          const sourceKey = `${product.id}-${source || src}`;
+          const candidates = videoSourceCandidates({ src, source }, proxiedVideoUrl);
+          const attempt = Math.min(sourceAttempts[sourceKey] || 0, candidates.length - 1);
           const youtubeId = src.match(/(?:youtube\.com\/(?:[^/]+\/.+\/|(?:v|e(?:mbed)?)\/|.*[?&]v=)|youtu\.be\/|youtube\.com\/shorts\/)([^"&?\/\s]{11})/)?.[1];
           const fullProduct = products.find((item) => item.id === product.id);
           const inStock = (product.availability || product.delivery_type) === 'stock';
@@ -244,7 +271,7 @@ function VideoFeed({ products, initialProductId, onOpenProduct, onBack }: { prod
           const isActive = index === activeIndex;
           return <article key={`${product.id}-${src}`} className={`absolute inset-0 flex h-full w-full items-center justify-center bg-slate-950 transition-transform duration-500 ease-out ${transitioning ? '' : 'will-change-transform'}`} style={{ transform: `translateY(${(index - activeIndex) * 100}%)` }} onTouchStartCapture={() => { swipeConsumed.current = false; }} onClickCapture={(event) => { if (!swipeConsumed.current) return; swipeConsumed.current = false; event.preventDefault(); event.stopPropagation(); }} onClick={isActive ? revealControls : undefined}>
             {product.main_image && isActive && <img src={product.main_image} alt="" className={`absolute inset-0 h-full w-full object-contain transition-opacity duration-300 ${mediaState === 'ready' ? 'opacity-0' : 'opacity-80'}`} />}
-            {youtubeId ? <iframe title={product.title} src={`https://www.youtube-nocookie.com/embed/${youtubeId}?autoplay=${isActive ? 1 : 0}&controls=1&playsinline=1&rel=0`} className="absolute inset-0 h-full w-full border-0" allow="autoplay; encrypted-media; picture-in-picture" allowFullScreen /> : <video ref={(element) => { videoRefs.current[index] = element; }} src={getVideoSource(src)} poster={product.main_image || undefined} muted={muted} playsInline loop controls={isActive && showControls} preload={index === activeIndex || index === activeIndex + 1 ? 'auto' : index === activeIndex - 1 ? 'metadata' : 'none'} onLoadStart={() => isActive && setMediaState('loading')} onLoadedData={(event) => { if (!isActive) return; setMediaState('ready'); setDuration(event.currentTarget.duration || 0); if (playing) void event.currentTarget.play().catch(() => { setPlaying(false); setMediaState('blocked'); }); }} onCanPlay={() => isActive && setMediaState('ready')} onWaiting={() => isActive && setMediaState('loading')} onStalled={() => isActive && setMediaState('loading')} onError={() => isActive && setMediaState('error')} onTimeUpdate={(event) => { if (isActive) setCurrentTime(event.currentTarget.currentTime); }} onPlay={() => isActive && setPlaying(true)} onPause={() => isActive && setPlaying(false)} className="absolute inset-0 h-full w-full object-contain" />}
+            {youtubeId ? <iframe title={product.title} src={`https://www.youtube-nocookie.com/embed/${youtubeId}?autoplay=${isActive ? 1 : 0}&controls=1&playsinline=1&rel=0`} className="absolute inset-0 h-full w-full border-0" allow="autoplay; encrypted-media; picture-in-picture" allowFullScreen /> : <video ref={(element) => { videoRefs.current[index] = element; }} src={candidates[attempt]} poster={product.main_image || undefined} muted={muted} playsInline loop controls={isActive && showControls} preload={videoPreload(index, activeIndex)} onLoadStart={() => isActive && setMediaState('loading')} onLoadedData={(event) => { if (!isActive) return; setMediaState('ready'); setDuration(event.currentTarget.duration || 0); if (playing) void event.currentTarget.play().catch(() => { setPlaying(false); setMediaState('blocked'); }); }} onCanPlay={(event) => { if (!isActive) return; setMediaState('ready'); if (playing && event.currentTarget.paused) void event.currentTarget.play().catch(() => undefined); }} onPlaying={() => isActive && setMediaState('ready')} onWaiting={() => isActive && setMediaState('loading')} onError={() => { if (attempt < candidates.length - 1) { setSourceAttempts((current) => ({ ...current, [sourceKey]: attempt + 1 })); return; } if (isActive) setMediaState('error'); }} onTimeUpdate={(event) => { if (isActive) setCurrentTime(event.currentTarget.currentTime); }} onPlay={() => isActive && setPlaying(true)} onPause={() => isActive && setPlaying(false)} className="absolute inset-0 h-full w-full object-contain" />}
             {isActive && mediaState !== 'ready' && !youtubeId && <div className="absolute inset-0 z-[1] flex items-center justify-center bg-slate-950/10">{mediaState === 'blocked' ? <button type="button" onClick={(event) => { event.stopPropagation(); const video = videoRefs.current[index]; if (video) void video.play().then(() => { setPlaying(true); setMediaState('ready'); }).catch(() => setMediaState('blocked')); }} className="rounded-full border border-white/30 bg-black/55 px-5 py-3 text-sm font-bold text-white backdrop-blur">Нажмите, чтобы смотреть</button> : mediaState === 'error' ? <div className="rounded-full bg-black/55 px-4 py-2 text-sm font-semibold text-white">Видео временно недоступно</div> : <div className="h-8 w-8 animate-spin rounded-full border-2 border-white/30 border-t-white" aria-label="Загрузка видео" />}</div>}
             <div className="pointer-events-none absolute inset-x-0 bottom-0 h-44 bg-gradient-to-t from-slate-950/90 via-slate-950/20 to-transparent" />
             <div className="absolute inset-x-0 top-0 z-10 flex items-start justify-between p-3 pt-[max(0.75rem,env(safe-area-inset-top))]">

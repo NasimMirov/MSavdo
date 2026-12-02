@@ -35,6 +35,8 @@ export interface Product {
   images?: string;
   video_url?: string;
   video_urls?: string[];
+  /** Copies in the M.Savdo video CDN, keyed by the original link. */
+  video_cdn?: Record<string, string>;
   youtube_url?: string;
   video_first?: number | boolean;
   created_at?: string;
