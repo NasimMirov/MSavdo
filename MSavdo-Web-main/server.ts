@@ -5,6 +5,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
 import crypto from 'node:crypto';
+import os from 'node:os';
 import dns from 'node:dns/promises';
 import http from 'node:http';
 import https from 'node:https';
@@ -21,7 +22,7 @@ import { normalizeImportVariants } from './src/utils/importVariants.js';
 import { importVariantInstructions } from './src/utils/importAiPrompt.js';
 import { calculatePromotions } from './src/utils/promotions.js';
 import { shuffleVideoItems } from './src/utils/videoShuffle.js';
-import { isMirrorableVideoUrl, nextVideoMirrorAttemptAt, videoMirrorKey, videoMirrorPublicUrl } from './src/utils/videoMirror.js';
+import { isMirrorableVideoUrl, liteVideoFfmpegArgs, needsLiteVideo, nextVideoMirrorAttemptAt, videoLiteKey, videoMirrorKey, videoMirrorPublicUrl } from './src/utils/videoMirror.js';
 import type { Promotion } from './src/utils/promotions.js';
 import { requestTokenPlanChat, requestTokenPlanSuggestion } from './src/utils/tokenPlan.js';
 import { proofreadDescriptionSegments } from './src/utils/descriptionProofread.js';
@@ -6705,6 +6706,14 @@ db.exec(`CREATE TABLE IF NOT EXISTS video_mirrors (
   last_error TEXT,
   updated_at INTEGER NOT NULL DEFAULT 0
 )`);
+for (const column of [
+  "lite_status TEXT NOT NULL DEFAULT 'pending'",
+  'lite_attempts INTEGER NOT NULL DEFAULT 0',
+  'lite_next_at INTEGER NOT NULL DEFAULT 0',
+  'lite_error TEXT',
+]) {
+  try { db.exec(`ALTER TABLE video_mirrors ADD COLUMN ${column}`); } catch { /* column already exists */ }
+}
 
 const VIDEO_CDN_BASE_URL = (process.env.VIDEO_CDN_BASE_URL || '').trim().replace(/\/+$/, '');
 const VIDEO_MIRROR_WORKER_URL = (process.env.VIDEO_MIRROR_WORKER_URL || '').trim().replace(/\/+$/, '');
@@ -6713,8 +6722,11 @@ const isVideoMirrorEnabled = Boolean(VIDEO_CDN_BASE_URL && VIDEO_MIRROR_WORKER_U
 const mirroredVideoUrls = new Map<string, string>();
 
 if (isVideoMirrorEnabled) {
-  const doneMirrors = db.prepare("SELECT source_url, object_key FROM video_mirrors WHERE status = 'done'").all() as Array<{ source_url: string; object_key: string }>;
-  for (const row of doneMirrors) mirroredVideoUrls.set(row.source_url, videoMirrorPublicUrl(VIDEO_CDN_BASE_URL, row.object_key));
+  const doneMirrors = db.prepare("SELECT source_url, object_key, lite_status FROM video_mirrors WHERE status = 'done'").all() as Array<{ source_url: string; object_key: string; lite_status: string }>;
+  for (const row of doneMirrors) {
+    const key = row.lite_status === 'done' ? videoLiteKey(row.object_key) : row.object_key;
+    mirroredVideoUrls.set(row.source_url, videoMirrorPublicUrl(VIDEO_CDN_BASE_URL, key));
+  }
 }
 
 /** R2 links for the videos that are already copied, keyed by the original link. */
@@ -6727,11 +6739,12 @@ function videoCdnMap(sources: string[]): Record<string, string> {
   return result;
 }
 
-async function callVideoWorker(pathWithQuery: string, init: { method: string; body?: string }): Promise<any> {
+async function callVideoWorker(pathWithQuery: string, init: { method: string; body?: string | Buffer }): Promise<any> {
+  const contentType = typeof init.body === 'string' ? 'application/json' : 'video/mp4';
   const response = await fetch(`${VIDEO_MIRROR_WORKER_URL}${pathWithQuery}`, {
     method: init.method,
-    body: init.body,
-    headers: { Authorization: `Bearer ${VIDEO_MIRROR_SECRET}`, ...(init.body ? { 'Content-Type': 'application/json' } : {}) },
+    body: init.body as BodyInit | undefined,
+    headers: { Authorization: `Bearer ${VIDEO_MIRROR_SECRET}`, ...(init.body ? { 'Content-Type': contentType } : {}) },
     signal: AbortSignal.timeout(180_000),
   });
   const data = await response.json().catch(() => ({}));
@@ -6753,6 +6766,79 @@ async function mirrorProductVideo(row: { source_url: string; object_key: string;
     db.prepare("UPDATE video_mirrors SET status = 'failed', attempts = ?, next_attempt_at = ?, last_error = ?, updated_at = ? WHERE source_url = ?")
       .run(attempts, nextVideoMirrorAttemptAt(attempts), message.slice(0, 300), Date.now(), row.source_url);
     console.warn('[Video mirror]', row.source_url.slice(0, 120), message);
+  }
+}
+
+// ffmpeg is in the Docker image; on a machine without it light copies are simply not made.
+let ffmpegAvailable = true;
+
+function runMediaTool(command: string, args: string[], timeoutMs: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    // Lowest priority so the shop API stays responsive while a video is converted.
+    const child = spawn('nice', ['-n', '19', command, ...args], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-2000); });
+    child.on('error', (error) => { clearTimeout(timer); reject(error); });
+    child.on('close', (code, signal) => {
+      clearTimeout(timer);
+      if (code === 0) resolve(stdout);
+      else reject(new Error(`${command} ${signal ? `killed (${signal})` : `exit ${code}`}: ${stderr.trim().slice(-300)}`));
+    });
+  });
+}
+
+function availableMemoryMb(): number {
+  try {
+    const match = fs.readFileSync('/proc/meminfo', 'utf8').match(/MemAvailable:\s+(\d+)/);
+    return match ? Number(match[1]) / 1024 : Infinity;
+  } catch {
+    return Infinity;
+  }
+}
+
+async function makeLiteVideo(row: { source_url: string; object_key: string; lite_attempts: number }): Promise<void> {
+  const fullUrl = videoMirrorPublicUrl(VIDEO_CDN_BASE_URL, row.object_key);
+  const tempFile = path.join(os.tmpdir(), `msavdo-lite-${crypto.randomUUID()}.mp4`);
+  try {
+    const probe = JSON.parse(await runMediaTool('ffprobe', [
+      '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height:format=bit_rate', '-of', 'json', fullUrl,
+    ], 60_000));
+    const info = {
+      bitRate: Number(probe?.format?.bit_rate) || 0,
+      width: Number(probe?.streams?.[0]?.width) || 0,
+      height: Number(probe?.streams?.[0]?.height) || 0,
+    };
+    if (!needsLiteVideo(info)) {
+      db.prepare("UPDATE video_mirrors SET lite_status = 'skip', lite_error = NULL WHERE source_url = ?").run(row.source_url);
+      return;
+    }
+    await runMediaTool('ffmpeg', liteVideoFfmpegArgs(fullUrl, tempFile), 15 * 60_000);
+    const lite = await fs.promises.readFile(tempFile);
+    const fullSize = (db.prepare('SELECT size_bytes FROM video_mirrors WHERE source_url = ?').get(row.source_url) as { size_bytes: number | null } | undefined)?.size_bytes || 0;
+    if (fullSize && lite.length >= fullSize * 0.8) {
+      db.prepare("UPDATE video_mirrors SET lite_status = 'skip', lite_error = NULL WHERE source_url = ?").run(row.source_url);
+      return;
+    }
+    const liteKey = videoLiteKey(row.object_key);
+    await callVideoWorker(`/object?key=${encodeURIComponent(liteKey)}`, { method: 'PUT', body: lite });
+    db.prepare("UPDATE video_mirrors SET lite_status = 'done', lite_error = NULL WHERE source_url = ?").run(row.source_url);
+    mirroredVideoUrls.set(row.source_url, videoMirrorPublicUrl(VIDEO_CDN_BASE_URL, liteKey));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      ffmpegAvailable = false;
+      console.warn('[Video mirror] ffmpeg is not installed, light copies are off');
+      return;
+    }
+    const attempts = row.lite_attempts + 1;
+    const message = error instanceof Error ? error.message : String(error);
+    db.prepare("UPDATE video_mirrors SET lite_status = 'failed', lite_attempts = ?, lite_next_at = ?, lite_error = ? WHERE source_url = ?")
+      .run(attempts, nextVideoMirrorAttemptAt(attempts), message.slice(0, 300), row.source_url);
+    console.warn('[Video mirror] light copy', row.object_key, message);
+  } finally {
+    await fs.promises.rm(tempFile, { force: true });
   }
 }
 
@@ -6785,7 +6871,10 @@ async function runVideoMirrorPass(): Promise<void> {
     for (const row of stored) {
       if (referenced.has(row.source_url)) continue;
       try {
-        if (row.status === 'done') await callVideoWorker(`/object?key=${encodeURIComponent(row.object_key)}`, { method: 'DELETE' });
+        if (row.status === 'done') {
+          await callVideoWorker(`/object?key=${encodeURIComponent(row.object_key)}`, { method: 'DELETE' });
+          await callVideoWorker(`/object?key=${encodeURIComponent(videoLiteKey(row.object_key))}`, { method: 'DELETE' });
+        }
         forget.run(row.source_url);
         mirroredVideoUrls.delete(row.source_url);
       } catch (error) {
@@ -6797,6 +6886,16 @@ async function runVideoMirrorPass(): Promise<void> {
       .all(now) as Array<{ source_url: string; object_key: string; attempts: number }>;
     for (const row of due) {
       if (active.has(row.source_url)) await mirrorProductVideo(row);
+    }
+
+    // Light copies, a few per pass, one at a time, only when the server has memory to spare.
+    if (ffmpegAvailable) {
+      const liteDue = db.prepare("SELECT source_url, object_key, lite_attempts FROM video_mirrors WHERE status = 'done' AND lite_status IN ('pending', 'failed') AND lite_next_at <= ? ORDER BY lite_attempts ASC, updated_at DESC LIMIT 5")
+        .all(Date.now()) as Array<{ source_url: string; object_key: string; lite_attempts: number }>;
+      for (const row of liteDue) {
+        if (!ffmpegAvailable || availableMemoryMb() < 120) break;
+        if (active.has(row.source_url)) await makeLiteVideo(row);
+      }
     }
   } catch (error) {
     console.error('[Video mirror]', error);

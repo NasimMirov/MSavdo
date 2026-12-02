@@ -3,10 +3,11 @@
 //
 //   GET  /v/<key>.mp4          public playback, supports Range requests
 //   POST /ingest {url, key}    copy a video from the marketplace CDN (server only)
+//   PUT  /object?key=...       store a light copy made by the server (server only)
 //   DELETE /object?key=...     remove a copy of a deleted product video (server only)
 
 const ALLOWED_SOURCE_HOSTS = ['alicdn.com', 'taobao.com', 'tbcdn.cn', '1688.com', 'tmall.com', 'alibaba.com', 'aliyuncs.com'];
-const KEY_RE = /^v\/[a-f0-9]{32}\.mp4$/;
+const KEY_RE = /^v\/[a-f0-9]{32}(-lite)?\.mp4$/;
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
 const SOURCE_HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36',
@@ -22,6 +23,7 @@ export default {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders() });
     if (!isAuthorized(request, env)) return json({ error: 'unauthorized' }, 401);
     if (request.method === 'POST' && url.pathname === '/ingest') return ingestVideo(request, env);
+    if (request.method === 'PUT' && url.pathname === '/object') return storeVideo(request, url, env);
     if (request.method === 'DELETE' && url.pathname === '/object') return deleteVideo(url, env);
     return json({ error: 'not found' }, 404);
   },
@@ -110,6 +112,18 @@ async function ingestVideo(request, env) {
     customMetadata: { sourceHost: source.hostname },
   });
   await piping;
+  return json({ key, size: object.size });
+}
+
+async function storeVideo(request, url, env) {
+  const key = url.searchParams.get('key') || '';
+  if (!KEY_RE.test(key)) return json({ error: 'bad key' }, 400);
+  const size = Number(request.headers.get('Content-Length'));
+  if (!Number.isFinite(size) || size <= 0 || !request.body) return json({ error: 'empty body' }, 400);
+  if (size > MAX_VIDEO_BYTES) return json({ error: 'video is larger than 100 MB' }, 413);
+  const object = await env.BUCKET.put(key, request.body, {
+    httpMetadata: { contentType: 'video/mp4', cacheControl: 'public, max-age=31536000, immutable' },
+  });
   return json({ key, size: object.size });
 }
 

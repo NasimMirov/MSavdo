@@ -3,8 +3,9 @@ FROM node:22-slim
 WORKDIR /app
 
 # scripts/somon_classifier.py (stdlib only) picks Somon categories during import.
+# ffmpeg makes light 480p copies of product videos for slow connections.
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends python3 \
+  && apt-get install -y --no-install-recommends python3 ffmpeg \
   && rm -rf /var/lib/apt/lists/*
 
 COPY package*.json ./

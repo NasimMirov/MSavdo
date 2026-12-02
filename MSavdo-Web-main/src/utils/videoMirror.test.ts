@@ -24,3 +24,16 @@ test('retries back off up to once a day', () => {
   assert.equal(nextVideoMirrorAttemptAt(2, 0), 20 * minute);
   assert.equal(nextVideoMirrorAttemptAt(30, 0), 24 * 60 * minute);
 });
+
+test('light copies are made only for heavy videos', async () => {
+  const { needsLiteVideo, videoLiteKey, liteVideoFfmpegArgs } = await import('./videoMirror.ts');
+  assert.equal(videoLiteKey('v/0123456789abcdef0123456789abcdef.mp4'), 'v/0123456789abcdef0123456789abcdef-lite.mp4');
+  assert.equal(needsLiteVideo({ bitRate: 2_000_000, width: 720, height: 1280 }), true);
+  assert.equal(needsLiteVideo({ bitRate: 800_000, width: 1280, height: 720 }), true);
+  assert.equal(needsLiteVideo({ bitRate: 800_000, width: 480, height: 854 }), false);
+  assert.equal(needsLiteVideo({ bitRate: 384_000, width: 720, height: 720 }), false);
+  assert.equal(needsLiteVideo({ bitRate: 0, width: 720, height: 720 }), false);
+  const args = liteVideoFfmpegArgs('in.mp4', 'out.mp4');
+  assert.equal(args.at(-1), 'out.mp4');
+  assert.ok(args.includes('+faststart'));
+});
