@@ -52,7 +52,10 @@ import { apiFetch, apiUrl } from '../api';
 import { useI18n } from '../i18n';
 import { COLOR_IMAGE_SPEC_PREFIX, extractProductColors, normalizeProductColor, removeProductColor } from '../utils/productDescription';
 import { calculateManualVariantPrice } from '../utils/pricing';
-import { checkLocalAi, proofreadDescriptionLocally, suggestCategoryLocally, suggestTitleLocally, LocalAiError } from '../utils/localAi';
+import { checkLocalAi, proofreadDescriptionLocally, rankCategoriesLocally, suggestTitleLocally } from '../utils/localAi';
+import { resolveManufacturer } from '../utils/manufacturer';
+import { categoryRotationKey, mergeCategoryOptions, nextCategoryOption, similarCategoryOptions, toCategoryOption, type CategoryOption, type CategoryRotation } from '../utils/categoryRotation';
+import { countProofreadSegments } from '../utils/descriptionProofread';
 
 interface TelegramLoginResult {
   id_token?: string;
@@ -240,6 +243,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     timer: null,
   });
   const editingProductRef = useRef<any | null>(null);
+  // Ranked category options for the current product data; repeat clicks cycle through them.
+  const categoryRotationRef = useRef<CategoryRotation | null>(null);
 
   const flushPendingHistory = () => {
     const h = editHistoryRef.current;
@@ -1599,20 +1604,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       let result: { title?: string; description?: string; category_id?: number; category_name?: string } = {};
       let sourceLabel = '';
       let localAiNote = '';
+      let proofreadStats: { changed: number; total: number } | null = null;
+      let extraNote = '';
       // Local AI (Ollama on this computer) first; the server/TokenPlan is the fallback.
       const localStatus = action === 'description' ? { available: false, error: '' } : await checkLocalAi();
 
-      if (action === 'title' || action === 'description-proofread') {
+      if (action === 'title') {
         if (localStatus.available) {
           try {
             setProductSuggestionStage('Локальный ИИ…');
-            result = action === 'title'
-              ? { title: await suggestTitleLocally(localProduct) }
-              : { description: await proofreadDescriptionLocally(localProduct.description) };
+            result = { title: await suggestTitleLocally(localProduct) };
             sourceLabel = 'локальный ИИ';
           } catch (error) {
-            // Refusing to edit a template-only description is final: TokenPlan would rewrite the template.
-            if (action === 'description-proofread' && error instanceof LocalAiError && /свободного русского текста/.test(error.message)) throw error;
             localAiNote = error instanceof Error ? error.message : 'Локальный ИИ не ответил.';
           }
         } else {
@@ -1621,57 +1624,118 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         if (!sourceLabel) {
           setProductSuggestionStage('TokenPlan…');
           const data = await requestServer();
-          const key = action === 'title' ? 'title' : 'description';
-          if (typeof data[key] !== 'string' || !data[key].trim()) throw new Error('Сервер вернул пустой результат');
-          result = { [key]: data[key] };
+          if (typeof data.title !== 'string' || !data.title.trim()) throw new Error('Сервер вернул пустой результат');
+          result = { title: data.title };
           sourceLabel = 'TokenPlan';
         }
-      } else if (action === 'category') {
-        setProductSuggestionStage('Правила…');
-        // With local AI available the server only runs its rule classifier (no TokenPlan call).
-        const rules = await requestServer(localStatus.available ? { rules_only: true } : {});
-        const serverResult = Number.isSafeInteger(rules.category_id) && typeof rules.category_name === 'string'
-          ? { category_id: rules.category_id as number, category_name: rules.category_name as string }
-          : null;
-        const serverLabel = rules.source === 'rules' ? (rules.precise ? 'точное правило' : 'правила классификатора') : 'TokenPlan';
-        if (serverResult && (rules.precise === true || !localStatus.available)) {
-          result = serverResult;
-          sourceLabel = serverLabel;
-          if (!localStatus.available) localAiNote = localStatus.error;
-        } else if (localStatus.available) {
+      } else if (action === 'description-proofread') {
+        // Block-by-block correction keeps the description structure. The local
+        // model fixes Russian text and specification lines; Tajik text goes to
+        // TokenPlan, which writes Tajik far more reliably.
+        let description = localProduct.description;
+        const stats = { changed: 0, total: 0 };
+        const sources: string[] = [];
+        if (localStatus.available) {
           try {
             setProductSuggestionStage('Локальный ИИ…');
-            const choice = await suggestCategoryLocally(
-              localProduct,
-              selectableCategories.map((category: any) => ({ path: String(category.path || category.name), rubric_id: Number(category.rubric_id) })),
-              Array.isArray(rules.candidates) ? rules.candidates : [],
-            );
-            const matched = choice ? selectableCategories.find((category: any) => Number(category.rubric_id) === choice.rubric_id) : null;
-            if (matched) {
-              result = { category_id: matched.id, category_name: matched.name };
-              sourceLabel = choice?.item ? `локальный ИИ: «${choice.item}»` : 'локальный ИИ';
-            } else {
-              localAiNote = 'Локальный ИИ не нашёл подходящую категорию.';
-            }
+            const proofread = await proofreadDescriptionLocally(description);
+            description = proofread.description;
+            stats.changed += proofread.changed;
+            stats.total += proofread.total;
+            sources.push('локальный ИИ');
           } catch (error) {
             localAiNote = error instanceof Error ? error.message : 'Локальный ИИ не ответил.';
-          }
-          if (!sourceLabel && serverResult) {
-            result = serverResult;
-            sourceLabel = serverLabel;
-          }
-          if (!sourceLabel) {
-            setProductSuggestionStage('TokenPlan…');
-            const data = await requestServer();
-            if (Number.isSafeInteger(data.category_id) && typeof data.category_name === 'string') {
-              result = { category_id: data.category_id, category_name: data.category_name };
-              sourceLabel = data.source === 'rules' ? 'правила классификатора' : 'TokenPlan';
-            }
           }
         } else {
           localAiNote = localStatus.error;
         }
-        if (!sourceLabel) throw new Error(localAiNote || 'Не удалось подобрать категорию. Выберите её вручную.');
+        const serverLanguages = sources.length ? ['tg'] : ['ru', 'tg'];
+        if (!sources.length || countProofreadSegments(description, 'tg') > 0) {
+          try {
+            setProductSuggestionStage('TokenPlan…');
+            const data = await requestServer({ description, languages: serverLanguages });
+            if (typeof data.description !== 'string' || !data.description.trim()) throw new Error('Сервер вернул пустой результат');
+            description = data.description;
+            stats.changed += Number(data.changed) || 0;
+            stats.total += Number(data.total) || 0;
+            sources.push('TokenPlan');
+          } catch (error) {
+            if (!sources.length) throw error;
+            const reason = error instanceof Error ? error.message : 'TokenPlan не ответил.';
+            extraNote = ` Таджикский блок оставлен без изменений: ${reason}`;
+            stats.total += countProofreadSegments(description, 'tg');
+          }
+        }
+        result = { description };
+        proofreadStats = stats;
+        sourceLabel = sources.join(' + ');
+      } else if (action === 'category') {
+        // The first click applies the best category chosen from all product data;
+        // every next click for the same data applies another similar option.
+        const rotationKey = categoryRotationKey({ id: snapshot.id, title: productTitle, description: snapshot.description || '', specifications: normalizedSpecifications });
+        const cached = categoryRotationRef.current;
+        if (cached && cached.key === rotationKey && cached.options.length > 1) {
+          const next = nextCategoryOption(cached, snapshot.category_id);
+          if (next) {
+            categoryRotationRef.current = { ...cached, position: next.position };
+            result = { category_id: next.option.id, category_name: next.option.name };
+            sourceLabel = `вариант ${next.position + 1} из ${cached.options.length}, ${next.option.source}`;
+          }
+        }
+        if (!sourceLabel) {
+          const byRubric = new Map<number, any>(selectableCategories.map((category: any) => [Number(category.rubric_id), category]));
+          const byPath = new Map<string, any>(selectableCategories.map((category: any) => [String(category.path || category.name), category]));
+          const byId = (id: unknown) => selectableCategories.find((category: any) => category.id === Number(id));
+          setProductSuggestionStage('Правила…');
+          // With local AI available the server only runs its rule classifier (no TokenPlan call).
+          const rules = await requestServer(localStatus.available ? { rules_only: true } : {});
+          const serverLabel = rules.source === 'rules' ? (rules.precise ? 'точное правило' : 'правила классификатора') : 'TokenPlan';
+          const serverMatch = Number.isSafeInteger(rules.category_id) ? byId(rules.category_id) : null;
+          let serverOptions: CategoryOption[] = serverMatch ? [toCategoryOption(serverMatch, serverLabel)] : [];
+          const candidatePaths: string[] = Array.isArray(rules.candidates) ? rules.candidates.filter((item: unknown) => typeof item === 'string') : [];
+          const candidateOptions = candidatePaths
+            .map((path) => byPath.get(path))
+            .filter(Boolean)
+            .map((category) => toCategoryOption(category, 'кандидат классификатора'));
+          let aiOptions: CategoryOption[] = [];
+          if (localStatus.available) {
+            try {
+              setProductSuggestionStage('Локальный ИИ…');
+              const ranking = await rankCategoriesLocally(
+                localProduct,
+                selectableCategories.map((category: any) => ({ path: String(category.path || category.name), rubric_id: Number(category.rubric_id) })),
+                candidatePaths,
+              );
+              const aiLabel = ranking.item ? `локальный ИИ: «${ranking.item}»` : 'локальный ИИ';
+              aiOptions = ranking.ranked
+                .map((choice) => byRubric.get(choice.rubric_id))
+                .filter(Boolean)
+                .map((category) => toCategoryOption(category, aiLabel));
+              if (!aiOptions.length) localAiNote = 'Локальный ИИ не нашёл подходящую категорию.';
+            } catch (error) {
+              localAiNote = error instanceof Error ? error.message : 'Локальный ИИ не ответил.';
+            }
+            if (!aiOptions.length && !serverOptions.length) {
+              setProductSuggestionStage('TokenPlan…');
+              const data = await requestServer();
+              const match = Number.isSafeInteger(data.category_id) ? byId(data.category_id) : null;
+              if (match) serverOptions = [toCategoryOption(match, data.source === 'rules' ? 'правила классификатора' : 'TokenPlan')];
+            }
+          } else {
+            localAiNote = localStatus.error;
+          }
+          // A precise rule (exact product signal) wins; otherwise the AI ranking, which sees all product data, leads.
+          const ranked = mergeCategoryOptions(rules.precise === true
+            ? [serverOptions, aiOptions, candidateOptions]
+            : [aiOptions, serverOptions, candidateOptions]);
+          if (!ranked.length) throw new Error(localAiNote || 'Не удалось подобрать категорию. Выберите её вручную.');
+          let options = mergeCategoryOptions([ranked, similarCategoryOptions(ranked[0], selectableCategories, 8, productTitle)]);
+          if (options.length < 3) options = mergeCategoryOptions([options, similarCategoryOptions(ranked[0], selectableCategories, 4, productTitle, true)]);
+          categoryRotationRef.current = { key: rotationKey, options, position: 0 };
+          result = { category_id: options[0].id, category_name: options[0].name };
+          sourceLabel = options.length > 1 ? `${options[0].source}, вариант 1 из ${options.length}` : options[0].source;
+          if (options.length > 1) extraNote = ' Нажмите «Подобрать категорию» ещё раз, чтобы получить другую похожую категорию.';
+        }
       } else {
         const data = await requestServer();
         if (typeof data.description !== 'string' || !data.description.trim()) throw new Error('Сервер вернул пустой результат');
@@ -1691,7 +1755,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const unchanged = (action === 'title' && result.title === snapshot.title)
         || ((action === 'description-proofread' || action === 'description') && result.description === snapshot.description)
         || (action === 'category' && result.category_id === snapshot.category_id);
-      showNotice(`${unchanged ? 'Изменений не требуется' : 'Рекомендация получена'} (${sourceLabel}). Проверьте её перед сохранением товара.${localAiNote ? ` Локальный ИИ не использован: ${localAiNote}` : ''}`);
+      if (proofreadStats && proofreadStats.total === 0) {
+        showNotice('В описании нет текста для исправления: шаблонные абзацы (доставка, призыв к заказу) ИИ не меняет.');
+        return;
+      }
+      const statsNote = proofreadStats && proofreadStats.changed ? ` Исправлено блоков: ${proofreadStats.changed} из ${proofreadStats.total}, структура сохранена.` : '';
+      showNotice(`${unchanged ? 'Изменений не требуется' : 'Рекомендация получена'} (${sourceLabel}).${statsNote} Проверьте её перед сохранением товара.${extraNote}${localAiNote ? ` Локальный ИИ не использован: ${localAiNote}` : ''}`);
     } catch (error) {
       console.error('[Product Suggestion]', error);
       setProductSaveError(error instanceof Error ? error.message : 'Не удалось получить рекомендацию');
@@ -4179,12 +4248,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <summary className="cursor-pointer text-xs font-extrabold text-slate-900">Данные производителя для Google</summary>
                 <div className="mt-2"><p className="text-[10px] text-slate-600">Перепишите данные с упаковки или страницы производителя. Не указывайте M.Savdo как бренд товара. GTIN/EAN проверяется по контрольной цифре.</p></div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {[['brand','Бренд товара','Например, Xiaomi'],['manufacturer','Производитель','Компания с упаковки'],['gtin','Штрихкод GTIN / EAN','8, 12, 13 или 14 цифр'],['mpn','Номер модели производителя (MPN)','С упаковки или паспорта']].map(([key,label,placeholder]) => (
+                  {[['brand','Бренд товара','Например, Xiaomi'],['gtin','Штрихкод GTIN / EAN','8, 12, 13 или 14 цифр'],['mpn','Номер модели производителя (MPN)','С упаковки или паспорта']].map(([key,label,placeholder]) => (
                     <label key={key} className="space-y-1 text-[11px] font-bold text-slate-700">{label}
-                      <input value={editingProduct[key] || ''} onChange={(event) => setEditingProduct({ ...editingProduct, [key]: event.target.value })} maxLength={key === 'manufacturer' ? 150 : 100} inputMode={key === 'gtin' ? 'numeric' : undefined} placeholder={placeholder} className="w-full rounded-xl border border-slate-300 bg-white p-2.5 text-sm font-normal text-slate-900 outline-none focus:ring-2 focus:ring-sky-500" />
+                      <input value={editingProduct[key] || ''} onChange={(event) => setEditingProduct({ ...editingProduct, [key]: event.target.value })} maxLength={100} inputMode={key === 'gtin' ? 'numeric' : undefined} placeholder={placeholder} className="w-full rounded-xl border border-slate-300 bg-white p-2.5 text-sm font-normal text-slate-900 outline-none focus:ring-2 focus:ring-sky-500" />
                     </label>
                   ))}
                 </div>
+                <p className="text-[10px] text-slate-600">Производитель заполняется автоматически: с сайта-источника, из характеристик или описания, иначе по бренду{resolveManufacturer(editingProduct) ? ` — сейчас «${resolveManufacturer(editingProduct)}»` : ''}.</p>
               </details>
 
               {/* ТИП ДОСТАВКИ */}

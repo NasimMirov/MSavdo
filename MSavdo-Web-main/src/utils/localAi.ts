@@ -5,11 +5,14 @@
 export const LOCAL_AI_BASE_URL = 'http://127.0.0.1:11434';
 export const LOCAL_AI_MODEL = 'gemma4:e4b';
 
+import { proofreadDescriptionSegments, type ProofreadLanguage, type ProofreadResult } from './descriptionProofread.js';
+
 type Fetcher = typeof fetch;
 export type LocalAiSpecification = { name: string; value: string };
 export type LocalAiProduct = { title: string; description?: string; specifications?: LocalAiSpecification[] };
 export type LocalAiCategory = { path: string; rubric_id: number };
 export type LocalAiCategoryResult = { path: string; rubric_id: number; confidence: number; item: string };
+export type LocalAiCategoryRanking = { item: string; ranked: LocalAiCategory[]; confidence: number };
 
 export class LocalAiError extends Error {}
 
@@ -173,56 +176,24 @@ export function extractEditableDescription(description: string): { text: string 
   return { text: editable.map((index) => parts[index].trim().replace(/^Описание товара:\s*/, '')).join('\n\n') };
 }
 
-export async function proofreadDescriptionLocally(description: string, fetcher: Fetcher = fetch): Promise<string> {
-  const { parts, editable } = splitEditableParagraphs(description);
-  if (!editable.length) throw new LocalAiError('В описании нет свободного русского текста под «Описание товара:» — шаблон, характеристики и таджикский блок ИИ не переписывает. Добавьте текст описания или нажмите «Описание RU + TJ (без ИИ)».');
-  const blocks = editable.map((index) => {
-    const raw = parts[index];
-    const heading = /^\s*Описание товара:\s*/.exec(raw)?.[0] || '';
-    return { index, heading, text: raw.slice(heading.length).trim() };
-  });
-  const original = blocks.map((block) => block.text).join('\n\n');
-  if (original.length > 8000) throw new LocalAiError('Описание слишком длинное для локального ИИ (больше 8000 символов).');
-  const content = await chat(fetcher, {
-    system: 'Ты корректор русского текста в интернет-магазине. Исправляешь ошибки, но не меняешь смысл.',
-    user: [
-      'Исправь фрагменты описания товара. Каждый фрагмент начинается с метки вида [[1]]. Сохрани все метки и их порядок.',
-      'Правила:',
-      '- исправь орфографию, пунктуацию, согласование слов и корявый машинный перевод;',
-      '- китайские иероглифы обязательно переведи на русский (например, 防滑 → противоскользящий), в ответе не должно остаться ни одного иероглифа;',
-      '- английские фразы переведи на русский (модели, бренды и единицы измерения оставь как есть);',
-      '- сохрани все факты, числа, размеры, строки и списки;',
-      '- не добавляй новых фактов, рекламы, цен, доставки, заголовков и эмодзи;',
-      '- удали повторы и рекламные обещания вроде «лучший», «№1», «гарантия качества».',
-      'Верни только исправленные фрагменты с метками, без пояснений.',
-      '',
-      ...blocks.map((block, position) => `[[${position + 1}]]\n${block.text}`),
-    ].join('\n'),
-    numPredict: Math.min(4096, Math.ceil(original.length / 1.6) + 200),
+/**
+ * Fixes errors block by block without touching the description structure:
+ * templates, headings and bullets stay as they are, Russian and Tajik text and
+ * specification lines are corrected in their own language.
+ */
+export async function proofreadDescriptionLocally(
+  description: string,
+  fetcher: Fetcher = fetch,
+  // The small local model writes unreliable Tajik, so by default it only
+  // corrects Russian text and specification lines.
+  languages: ProofreadLanguage[] = ['ru'],
+): Promise<ProofreadResult> {
+  return proofreadDescriptionSegments(description, ({ system, user, maxTokens }) => chat(fetcher, {
+    system,
+    user,
+    numPredict: Math.min(4096, maxTokens),
     temperature: 0.1,
-  });
-  const cleaned = content.replace(/^```(?:text)?\s*/i, '').replace(/\s*```$/, '');
-  const pieces = cleaned.split(/\[\[(\d+)\]\]/);
-  const fixedTexts = new Map<number, string>();
-  for (let index = 1; index < pieces.length; index += 2) fixedTexts.set(Number(pieces[index]), pieces[index + 1].trim());
-  if (blocks.length === 1 && !fixedTexts.size && cleaned.trim()) fixedTexts.set(1, cleaned.trim());
-  if (fixedTexts.size !== blocks.length || blocks.some((_, position) => !fixedTexts.get(position + 1))) {
-    throw new LocalAiError('Локальный ИИ вернул текст в неверном формате. Повторите запрос.');
-  }
-  const result = [...parts];
-  blocks.forEach((block, position) => {
-    let fixed = fixedTexts.get(position + 1)!;
-    if (CJK_RE.test(fixed) && !CJK_RE.test(block.text)) throw new LocalAiError('Локальный ИИ добавил иероглифы. Повторите запрос.');
-    // Untranslated leftovers from 1688 must not reach the storefront.
-    fixed = fixed.replace(new RegExp(`${CJK_RE.source}+`, 'gu'), ' ').replace(/[ \t]{2,}/g, ' ').replace(/ +([.,;:!?])/g, '$1').trim();
-    if (TAJIK_LETTERS_RE.test(fixed)) throw new LocalAiError('Локальный ИИ смешал русский и таджикский текст. Исправление не применено.');
-    const ratio = fixed.length / block.text.length;
-    if (block.text.length > 80 && (ratio < 0.5 || ratio > 1.7)) {
-      throw new LocalAiError('Локальный ИИ слишком сильно изменил объём текста. Исправление не применено.');
-    }
-    result[block.index] = `${block.heading}${fixed}`;
-  });
-  return result.join('');
+  }), languages);
 }
 
 function groupKey(categoryPath: string): string {
@@ -231,19 +202,20 @@ function groupKey(categoryPath: string): string {
 
 /**
  * Two-step choice keeps every prompt short for a small local model:
- * 1) pick up to three of ~90 sections, 2) pick one leaf inside them.
+ * 1) pick up to three of ~90 sections, 2) rank up to five leaves inside them.
  * `hints` are candidates from the server's rule-based classifier.
+ * The ranking uses the title, specifications and description together.
  */
-export async function suggestCategoryLocally(
+export async function rankCategoriesLocally(
   product: LocalAiProduct,
   categories: LocalAiCategory[],
   hints: string[] = [],
   fetcher: Fetcher = fetch,
-): Promise<LocalAiCategoryResult | null> {
+): Promise<LocalAiCategoryRanking> {
   const leaves = categories.filter((category) => category.path && Number.isSafeInteger(category.rubric_id));
   if (!leaves.length) throw new LocalAiError('Список категорий ещё не загружен.');
   const groups = [...new Set(leaves.map((category) => groupKey(category.path)))];
-  const facts = factsBlock(product, 500);
+  const facts = factsBlock(product, 900);
   const system = 'Ты классификатор товаров для доски объявлений Somon.tj. Определяешь, в какой категории покупатель будет искать товар.';
 
   const first = parseJson(await chat(fetcher, {
@@ -252,6 +224,7 @@ export async function suggestCategoryLocally(
       'ТОВАР:',
       facts,
       '',
+      'Учитывай всю информацию о товаре: название, характеристики и описание.',
       'Сначала коротко назови сам предмет (1–4 слова, по-русски). Учитывай, что это за вещь, а не слова из рекламы.',
       'Затем выбери до трёх наиболее подходящих разделов по номеру, самый вероятный первым.',
       'Запчасть или аксессуар относится к разделу запчастей/аксессуаров, а не к самому устройству.',
@@ -273,7 +246,7 @@ export async function suggestCategoryLocally(
     .filter(Boolean));
   const hintSet = new Set(hints.filter((hint) => leaves.some((category) => category.path === hint)));
   const options = leaves.filter((category) => chosenGroups.has(groupKey(category.path)) || hintSet.has(category.path));
-  if (!options.length) return null;
+  if (!options.length) return { item, ranked: [], confidence: 0 };
 
   const second = parseJson(await chat(fetcher, {
     system,
@@ -282,23 +255,42 @@ export async function suggestCategoryLocally(
       facts,
       item ? `Предмет: ${item}` : '',
       '',
-      'Выбери ровно одну категорию из списка по номеру — ту, где покупатель будет искать этот предмет.',
+      'Выбери до пяти подходящих категорий из списка по номеру, лучшую первой: где покупатель будет искать этот предмет.',
+      'Остальные — близкие запасные варианты для этого же товара.',
       'Запчасть, кабель, чехол или аксессуар — в категорию аксессуаров/запчастей. Категорию бренда телефона выбирай только для самого телефона.',
-      'confidence — уверенность от 0 до 1. Если подходящей категории в списке нет, верни index -1.',
+      'confidence — уверенность в первой категории от 0 до 1. Если подходящих категорий нет, верни пустой список.',
       '',
       'КАТЕГОРИИ:',
       ...options.map((category, index) => `${index}: ${category.path}`),
     ].filter(Boolean).join('\n'),
     schema: {
       type: 'object',
-      properties: { index: { type: 'integer' }, confidence: { type: 'number' } },
-      required: ['index', 'confidence'],
+      properties: { indices: { type: 'array', items: { type: 'integer' }, maxItems: 5 }, confidence: { type: 'number' } },
+      required: ['indices', 'confidence'],
     },
-    numPredict: 40,
+    numPredict: 60,
     temperature: 0,
   }));
-  const chosen = options[Number(second?.index)];
+  const ranked: LocalAiCategory[] = [];
+  for (const index of Array.isArray(second?.indices) ? second.indices : []) {
+    const chosen = options[Number(index)];
+    if (chosen && !ranked.includes(chosen)) ranked.push(chosen);
+  }
   const confidence = Number(second?.confidence);
-  if (!chosen || !Number.isFinite(confidence)) return null;
-  return { path: chosen.path, rubric_id: chosen.rubric_id, confidence: Math.max(0, Math.min(1, confidence)), item };
+  return {
+    item,
+    ranked: ranked.map(({ path, rubric_id }) => ({ path, rubric_id })),
+    confidence: Number.isFinite(confidence) ? Math.max(0, Math.min(1, confidence)) : 0,
+  };
+}
+
+export async function suggestCategoryLocally(
+  product: LocalAiProduct,
+  categories: LocalAiCategory[],
+  hints: string[] = [],
+  fetcher: Fetcher = fetch,
+): Promise<LocalAiCategoryResult | null> {
+  const ranking = await rankCategoriesLocally(product, categories, hints, fetcher);
+  const best = ranking.ranked[0];
+  return best ? { ...best, confidence: ranking.confidence, item: ranking.item } : null;
 }

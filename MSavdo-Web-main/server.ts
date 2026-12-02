@@ -22,7 +22,9 @@ import { importVariantInstructions } from './src/utils/importAiPrompt.js';
 import { calculatePromotions } from './src/utils/promotions.js';
 import { shuffleVideoItems } from './src/utils/videoShuffle.js';
 import type { Promotion } from './src/utils/promotions.js';
-import { requestTokenPlanSuggestion } from './src/utils/tokenPlan.js';
+import { requestTokenPlanChat, requestTokenPlanSuggestion } from './src/utils/tokenPlan.js';
+import { proofreadDescriptionSegments } from './src/utils/descriptionProofread.js';
+import { resolveManufacturer } from './src/utils/manufacturer.js';
 import { restoreCatalogSnapshot } from './src/utils/catalogSnapshotRestore.js';
 import { createCatalogBackup } from './src/utils/catalogBackup.js';
 import { isWatermarkedUpload, productImageToken, renderProductWatermark, saveWatermarkedUpload } from './src/utils/productWatermark.js';
@@ -4464,6 +4466,22 @@ app.post('/api/admin/product-suggestions', requireAdmin, importAssistantRateLimi
     }
   }
 
+  if (action === 'description-proofread') {
+    // Same structure-preserving, block-by-block correction as the editor's local AI.
+    try {
+      const requested = Array.isArray(req.body?.languages) ? req.body.languages : ['ru', 'tg'];
+      const languages = (['ru', 'tg'] as const).filter((language) => requested.includes(language));
+      if (!languages.length) return res.status(400).json({ error: 'Укажите язык исправления: ru или tg.' });
+      const key = readTokenPlanKey();
+      const proofread = await proofreadDescriptionSegments(description, ({ system, user, maxTokens }) => requestTokenPlanChat(
+        key, [{ role: 'system', content: system }, { role: 'user', content: user }], fetch, maxTokens,
+      ), [...languages]);
+      return res.json({ description: proofread.description, changed: proofread.changed, total: proofread.total, source: 'tokenplan' });
+    } catch (error) {
+      return res.status(503).json({ error: error instanceof Error ? error.message : 'Не удалось получить ответ TokenPlan.' });
+    }
+  }
+
   try {
     const suggestion = await requestTokenPlanSuggestion(readTokenPlanKey(), action, {
       title: title.trim(), description, specifications: action === 'description-proofread' ? [] : safeSpecifications,
@@ -4596,7 +4614,7 @@ app.post('/api/admin/products', requireAdmin, async (req, res) => {
     const insertProd = db.prepare(`
       INSERT INTO products (title, description, original_link, category_id, base_sku, brand, manufacturer, gtin, mpn, status, delivery_type, main_image, images, video_url, video_urls, youtube_url, specifications)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(cleanTitle, cleanDesc, cleanSourceLink, categoryId, baseSku, normalizeOptionalProductText(brand, 100), normalizeOptionalProductText(manufacturer, 150), normalizeGtin(gtin), normalizeOptionalProductText(mpn, 100), cleanStatus, cleanDelivery, mImage, allImages, cleanVideo, JSON.stringify(cleanVideos), cleanVideo, cleanSpecs);
+    `).run(cleanTitle, cleanDesc, cleanSourceLink, categoryId, baseSku, normalizeOptionalProductText(brand, 100), resolveManufacturer({ manufacturer, brand, specifications: parseSpecifications(cleanSpecs), description: cleanDesc }) || null, normalizeGtin(gtin), normalizeOptionalProductText(mpn, 100), cleanStatus, cleanDelivery, mImage, allImages, cleanVideo, JSON.stringify(cleanVideos), cleanVideo, cleanSpecs);
 
     const productId = Number(insertProd.lastInsertRowid);
 
@@ -4835,7 +4853,15 @@ app.put('/api/admin/products/:id', requireAdmin, async (req, res) => {
       WHERE id = ? AND COALESCE(status, '') != 'deleted'
     `).run(cleanTitle, cleanDesc, cleanSourceLink, categoryId, cleanStatus, cleanDelivery, mImage, allImages, cleanVideo, JSON.stringify(cleanVideos), cleanVideo, video_first && cleanVideos.length > 0 ? 1 : 0, cleanSpecs, cleanSpecs,
       brand === undefined ? existingProd?.brand || null : normalizeOptionalProductText(brand, 100),
-      manufacturer === undefined ? existingProd?.manufacturer || null : normalizeOptionalProductText(manufacturer, 150),
+      resolveManufacturer({
+        manufacturer: (() => {
+          const current = manufacturer === undefined ? existingProd?.manufacturer : manufacturer;
+          return typeof current === 'string' && existingProd?.brand && current.trim() === existingProd.brand.trim() ? '' : current;
+        })(),
+        brand: brand === undefined ? existingProd?.brand : brand,
+        specifications: parseSpecifications(cleanSpecs ?? existingProd?.specifications),
+        description: cleanDesc,
+      }) || null,
       gtin === undefined ? existingProd?.gtin || null : normalizeGtin(gtin),
       mpn === undefined ? existingProd?.mpn || null : normalizeOptionalProductText(mpn, 100), id);
     if (updatedProduct.changes === 0) {
@@ -5447,9 +5473,12 @@ app.post('/api/add-product', (req, res, next) => {
     const importedBrand = normalizeOptionalProductText(brand, 100)
       || normalizeOptionalProductText(structuredMedia.brand, 100)
       || normalizeOptionalProductText(specificationsToProcess.find((item) => /^(?:бренд|торговая марка|brand|品牌|商标)$/iu.test(item.name.trim()))?.value, 100);
-    const importedManufacturer = normalizeOptionalProductText(manufacturer, 150)
-      || normalizeOptionalProductText(structuredMedia.manufacturer, 150)
-      || normalizeOptionalProductText(specificationsToProcess.find((item) => /^(?:производитель|изготовитель|manufacturer|maker|producer|厂家)$/iu.test(item.name.trim()))?.value, 150);
+    const importedManufacturer = resolveManufacturer({
+      manufacturer: normalizeOptionalProductText(manufacturer, 150) || structuredMedia.manufacturer,
+      brand: importedBrand,
+      specifications: specificationsToProcess,
+      description: finalDesc,
+    }) || null;
     const importedGtin = normalizeGtin(gtin)
       || normalizeGtin(structuredMedia.gtin)
       || normalizeGtin(specificationsToProcess.find((item) => /^(?:gtin|ean|ean-?13|штрихкод|barcode|global trade item number|条形码|条码)$/iu.test(item.name.trim()))?.value);
@@ -5811,7 +5840,7 @@ app.post('/api/parse-product-html', requireAdmin, async (req, res) => {
       delivery_type: delivery_type === 'stock' ? 'stock' : 'order',
       status: 'draft',
       brand: normalizeOptionalProductText(structured.brand, 100) || '',
-      manufacturer: normalizeOptionalProductText(structured.manufacturer, 150) || '',
+      manufacturer: resolveManufacturer({ manufacturer: structured.manufacturer, brand: structured.brand, specifications: combinedSpecs, description: finalDesc }),
       gtin: normalizeGtin(structured.gtin) || '',
       mpn: normalizeOptionalProductText(structured.mpn, 100) || '',
     };
@@ -7921,7 +7950,7 @@ app.get('/product/:id/:slug?', (req, res, next) => {
     const manufacturerSpec = specifications.find((spec) => /^(manufacturer|maker|producer|factory)$/i.test(spec.name.trim()))?.value;
     const gtinSpec = specifications.find((spec) => /^(gtin|ean|ean-?13|barcode|global trade item number)$/i.test(spec.name.trim()))?.value;
     const mpnSpec = specifications.find((spec) => /^(mpn|manufacturer part number|model number)$/i.test(spec.name.trim()))?.value;
-    const explicitManufacturer = normalizeOptionalProductText(product.manufacturer, 150) || normalizeOptionalProductText(manufacturerSpec, 150);
+    const explicitManufacturer = resolveManufacturer({ manufacturer: product.manufacturer || manufacturerSpec, brand: explicitBrand, specifications, description: product.description });
     const validGtin = normalizeGtin(product.gtin) || normalizeGtin(gtinSpec);
     const explicitMpn = normalizeOptionalProductText(product.mpn, 100) || normalizeOptionalProductText(mpnSpec, 100);
     const approvedRating = db.prepare(`

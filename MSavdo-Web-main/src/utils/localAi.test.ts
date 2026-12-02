@@ -5,6 +5,7 @@ import {
   extractEditableDescription,
   LocalAiError,
   proofreadDescriptionLocally,
+  rankCategoriesLocally,
   suggestCategoryLocally,
   suggestTitleLocally,
 } from './localAi.ts';
@@ -63,21 +64,26 @@ test('only the free Russian text of a generated description is editable', () => 
 });
 
 test('proofreading keeps the bilingual template byte-for-byte', async () => {
-  const { fetcher, calls } = mockOllama(['[[1]]\nНовый прибор для проверки и ремонта автомобильных реле, детектор неисправностей на 5 линий.']);
+  const { fetcher, calls } = mockOllama(['[[1]]\nНовый прибор для проверки и ремонта автомобильных реле, детектор неисправностей на 5 линий.\n[[2]]\nМодель: DW960']);
   const result = await proofreadDescriptionLocally(TEMPLATE, fetcher);
-  assert.equal(calls.length, 1);
-  assert.doesNotMatch(calls[0].body.messages[1].content, /Барои фармоиш|Тавсифи маҳсулот/);
-  assert.equal(result, TEMPLATE.replace(
+  assert.equal(calls.length, 1, 'the local model only gets the Russian blocks');
+  assert.doesNotMatch(calls[0].body.messages[1].content, /Барои фармоиш|Тавсифи маҳсулот|молҳои/);
+  assert.equal(result.description, TEMPLATE.replace(
     'детектор неисправностей для 5. Подробные',
     'детектор неисправностей на 5 линий.',
   ));
+  assert.deepEqual({ changed: result.changed, total: result.total }, { changed: 1, total: 2 });
 });
 
-test('template-only descriptions are refused instead of rewritten', async () => {
-  const templateOnly = TEMPLATE.replace(/\n\nОписание товара:[^]*?(?=\n\nКатегория:)/, '');
+test('template-only descriptions are returned unchanged without calling the model', async () => {
+  const templateOnly = TEMPLATE
+    .replace(/\n\nОписание товара:[^]*?(?=\n\nКатегория:)/, '')
+    .replace(/\n\nХарактеристики:[^]*?(?=\n\nБарои)/, '');
   const { fetcher, calls } = mockOllama([]);
-  await assert.rejects(proofreadDescriptionLocally(templateOnly, fetcher), /свободного русского текста/);
+  const result = await proofreadDescriptionLocally(templateOnly, fetcher);
   assert.equal(calls.length, 0);
+  assert.equal(result.description, templateOnly);
+  assert.equal(result.total, 0);
 });
 
 test('category is chosen in two short steps and includes classifier hints', async () => {
@@ -98,7 +104,7 @@ test('category is chosen in two short steps and includes classifier hints', asyn
       assert.match(content, /Дом и сад \/ Инструменты \/ Электроинструменты/, 'classifier hint must be offered');
       assert.doesNotMatch(content, /Мобильные телефоны/);
       const line = content.split('\n').find((row: string) => row.endsWith('Автоэлектроника'))!;
-      return JSON.stringify({ index: Number(line.split(':')[0]), confidence: 0.9 });
+      return JSON.stringify({ indices: [Number(line.split(':')[0]), 999], confidence: 0.9 });
     },
   ]);
   const result = await suggestCategoryLocally(
@@ -109,4 +115,24 @@ test('category is chosen in two short steps and includes classifier hints', asyn
   );
   assert.equal(calls.length, 2);
   assert.deepEqual(result, { path: categories[2].path, rubric_id: 3, confidence: 0.9, item: 'тестер реле' });
+});
+
+test('category ranking returns several similar options, best first', async () => {
+  const categories = [
+    { path: 'Электроника / Аудиотехника / Наушники', rubric_id: 10 },
+    { path: 'Электроника / Аудиотехника / Колонки', rubric_id: 11 },
+    { path: 'Электроника / Аудиотехника / Другое', rubric_id: 12 },
+    { path: 'Дом и сад / Мебель / Столы', rubric_id: 13 },
+  ];
+  const { fetcher } = mockOllama([
+    JSON.stringify({ item: 'наушники', groups: [0] }),
+    (body) => {
+      const lines = (body.messages[1].content as string).split('\n');
+      const find = (suffix: string) => Number(lines.find((row: string) => row.endsWith(suffix))!.split(':')[0]);
+      return JSON.stringify({ indices: [find('Наушники'), find('Другое'), find('Наушники')], confidence: 0.8 });
+    },
+  ]);
+  const ranking = await rankCategoriesLocally({ title: 'Беспроводные наушники TWS' }, categories, [], fetcher);
+  assert.deepEqual(ranking.ranked.map((category) => category.rubric_id), [10, 12]);
+  assert.equal(ranking.item, 'наушники');
 });
