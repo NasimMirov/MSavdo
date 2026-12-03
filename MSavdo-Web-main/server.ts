@@ -24,6 +24,7 @@ import { calculatePromotions } from './src/utils/promotions.js';
 import { shuffleVideoItems } from './src/utils/videoShuffle.js';
 import { isMirrorableVideoUrl, LITE_VIDEO_VERSION, liteVideoFfmpegArgs, needsLiteVideo, nextVideoMirrorAttemptAt, videoLiteKey, videoMirrorKey, videoMirrorPublicUrl } from './src/utils/videoMirror.js';
 import { parseReelProbe, REEL_MAX_SECONDS, REEL_MIN_SECONDS, reelFfmpegArgs, reelProblem } from './src/utils/instagramReel.js';
+import { findReelBrandAssets, renderBrandedOrPlain, withReelBranding } from './src/utils/reelBranding.js';
 import { defaultTiktokCaption, isTiktokPrivacyLevel, nextTiktokSlot, normalizeTiktokSchedule, planTiktokQueue, tiktokChunkPlan, trimTiktokCaption } from './src/utils/tiktokPost.js';
 import type { TiktokChunkPlan, TiktokPrivacyLevel, TiktokSchedule } from './src/utils/tiktokPost.js';
 import type { Promotion } from './src/utils/promotions.js';
@@ -7029,6 +7030,11 @@ async function waitForReelContainer(containerId: string, token: string): Promise
   throw new Error('Instagram не обработал ролик за 10 минут. Опубликуйте снова позже.');
 }
 
+// Animated M.Savdo promo (logo, search, products, «Заказывайте товары из Китая легко!») on top of every clip
+// sent to Instagram and TikTok; a small logo badge stays after it. VIDEO_BRANDING=off turns it off.
+const reelBrandingEnabled = !/^(0|off|false|no)$/i.test((process.env.VIDEO_BRANDING || '').trim());
+const reelPromoVideo = path.join(__dirname, 'server-assets', 'reel-promo.webm');
+
 /** Makes the vertical 9:16 clip from the R2 copy of a product video. The caller deletes the temporary file. */
 async function renderReelFile(sourceUrl: string, maxSeconds = REEL_MAX_SECONDS): Promise<{ token: string; file: string; size: number }> {
   const mirror = db.prepare("SELECT object_key FROM video_mirrors WHERE source_url = ? AND status = 'done'").get(sourceUrl) as { object_key: string } | undefined;
@@ -7040,8 +7046,16 @@ async function renderReelFile(sourceUrl: string, maxSeconds = REEL_MAX_SECONDS):
   if (problem) throw new Error(problem);
   const token = crypto.randomBytes(24).toString('hex');
   const file = path.join(reelTempDir, `${token}.mp4`);
+  const plainArgs = reelFfmpegArgs(input, file, info, maxSeconds);
   try {
-    await runMediaTool('ffmpeg', reelFfmpegArgs(input, file, info, maxSeconds), 20 * 60_000);
+    // Publishing the clip without the promo is better than not publishing it.
+    await renderBrandedOrPlain({
+      plainArgs,
+      brandedArgs: async () => (reelBrandingEnabled ? withReelBranding(plainArgs, await findReelBrandAssets(reelPromoVideo)) : null),
+      run: (args) => runMediaTool('ffmpeg', args, 20 * 60_000),
+      cleanup: () => fs.promises.rm(file, { force: true }),
+      warn: (message) => console.warn('[Video branding]', sourceUrl.slice(0, 120), message),
+    });
     return { token, file, size: (await fs.promises.stat(file)).size };
   } catch (error) {
     await fs.promises.rm(file, { force: true });

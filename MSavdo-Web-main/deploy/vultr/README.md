@@ -61,3 +61,25 @@ Wait until `api` is healthy. Caddy obtains and renews the HTTPS certificate afte
 At cutover, change the DNS A record for `api.msavdo.shop` to the Vultr public IPv4 address. Remove or update any stale AAAA record unless IPv6 is configured on the instance. The Vercel frontend and its rewrites need no hostname change.
 
 Vultr automatic backups cover the instance's active filesystem, not attached block storage, and are not a replacement for a private off-server backup of M.Savdo data.
+
+## Animated promo on Instagram Reels and TikTok clips
+
+Every clip the API publishes to Instagram Reels or TikTok gets an animated M.Savdo promo at the top (inside the Reels/TikTok safe area). The promo is about 10 seconds long: in a cartoon window, 3D tiles named after Chinese marketplaces (1688, POIZON, Pinduoduo, Taobao, Alibaba; drawn in their colours, not their logos) circle, merge and turn into the M.Savdo logo with msavdo.shop. A finger taps it, «Ищу товар…» is typed into a search field, 3D products pop in, then «Заказывайте товары из Китая легко!». After that a small logo badge stays in the corner until the clip ends. A clip shorter than the promo simply ends mid-animation.
+
+The animation is a ready-made file with transparency, `server-assets/reel-promo.webm` (VP9, about 1.2 MB). The server lays it over the video in the same ffmpeg pass that makes the 720x1280 clip (`src/utils/reelBranding.ts`), so the video is encoded once and the sound is kept. The server needs no fonts or browser; Debian's `ffmpeg` already in the image reads the transparency through libvpx. To deploy:
+
+```sh
+cd /opt/msavdo/MSavdo-Web-main
+git pull
+docker compose -f deploy/vultr/docker-compose.yml build api
+docker compose -f deploy/vultr/docker-compose.yml up -d api
+docker compose -f deploy/vultr/docker-compose.yml exec api sh -c 'ls -l server-assets/reel-promo.webm && ffmpeg -hide_banner -decoders | grep libvpx-vp9'
+```
+
+If the promo cannot be added (file missing, ffmpeg error), the clip is published without it, and the log says why:
+
+```sh
+docker compose -f deploy/vultr/docker-compose.yml logs --since 1h api | grep "Video branding"
+```
+
+`VIDEO_BRANDING=off` in `.env` publishes clips without the promo. To change the animation, edit `scripts/render-reel-promo.mjs` and run `node scripts/render-reel-promo.mjs` on Windows (it uses Segoe UI Black and needs ffmpeg). Then commit the new `server-assets/reel-promo.webm`.
