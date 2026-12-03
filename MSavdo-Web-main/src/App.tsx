@@ -15,6 +15,8 @@ import { addCartItem, mergeCartItems, MAX_CART_QUANTITY } from './utils/cart';
 import { readInitialCatalogCache, writeInitialCatalogCache } from './utils/catalogCache';
 import { shuffleVideoItems } from './utils/videoShuffle';
 import { videoOrigins, videoPreload, videoSourceCandidates } from './utils/videoSources';
+import { videoFit } from './utils/videoFit';
+import { AmbientBackdrop, PlayPauseFlash, VideoProductCard, VideoScrubber } from './components/VideoFeedParts';
 import {
   Search,
   ShoppingBasket,
@@ -90,14 +92,16 @@ function VideoFeed({ products, initialProductId, onOpenProduct, onBack }: { prod
   const [galleryIndex, setGalleryIndex] = useState(0);
   const [transitioning, setTransitioning] = useState(false);
   const [mediaState, setMediaState] = useState<'loading' | 'ready' | 'blocked' | 'error'>('loading');
-  const [showControls, setShowControls] = useState(false);
+  const [flash, setFlash] = useState<{ playing: boolean; key: number } | null>(null);
+  const [videoSizes, setVideoSizes] = useState<Record<string, { width: number; height: number }>>({});
+  const [boxSize, setBoxSize] = useState({ width: 0, height: 0 });
+  const sectionRef = useRef<HTMLElement | null>(null);
   // Which playback candidate each video is on (direct link → original link → proxy).
   const [sourceAttempts, setSourceAttempts] = useState<Record<string, number>>({});
   const videoRefs = useRef<Array<HTMLVideoElement | null>>([]);
   const touchStart = useRef<{ y: number; x: number; time: number } | null>(null);
   const swipeConsumed = useRef(false);
   const transitionLockUntil = useRef(0);
-  const controlsTimer = useRef<number | null>(null);
   const loadingMoreRef = useRef(false);
 
   const loadVideos = useCallback(async (offset: number, replace = false) => {
@@ -143,13 +147,24 @@ function VideoFeed({ products, initialProductId, onOpenProduct, onBack }: { prod
     setGalleryIndex(0);
     const interval = window.setInterval(() => {
       if (galleryImages.length > 1) setGalleryIndex((index) => (index + 1) % galleryImages.length);
-    }, 1400);
+    }, 2200);
     return () => window.clearInterval(interval);
   }, [activeIndex, galleryImages.length]);
 
   useEffect(() => {
-    setShowControls(false);
+    setFlash(null);
   }, [activeIndex]);
+
+  // The feed size decides how much each video is zoomed.
+  useEffect(() => {
+    const section = sectionRef.current;
+    if (!section) return;
+    const update = () => setBoxSize({ width: section.clientWidth, height: section.clientHeight });
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(section);
+    return () => observer.disconnect();
+  }, [videos.length > 0]);
 
   useEffect(() => {
     const activeVideo = videoRefs.current[activeIndex];
@@ -194,14 +209,25 @@ function VideoFeed({ products, initialProductId, onOpenProduct, onBack }: { prod
     if (targetIndex >= 0 && targetIndex !== activeIndex) setActiveIndex(targetIndex);
   }, [initialProductId, videos.length, activeIndex]);
 
-  useEffect(() => () => {
-    if (controlsTimer.current) window.clearTimeout(controlsTimer.current);
-  }, []);
+  // A tap on the video pauses or resumes it, like in Reels.
+  const togglePlay = () => {
+    const video = videoRefs.current[activeIndex];
+    if (!video) return;
+    if (video.paused) {
+      setPlaying(true);
+      void video.play().catch(() => setMediaState('blocked'));
+      setFlash({ playing: true, key: Date.now() });
+    } else {
+      video.pause();
+      setPlaying(false);
+      setFlash({ playing: false, key: Date.now() });
+    }
+  };
 
-  const revealControls = () => {
-    setShowControls(true);
-    if (controlsTimer.current) window.clearTimeout(controlsTimer.current);
-    controlsTimer.current = window.setTimeout(() => setShowControls(false), 4500);
+  const seekTo = (time: number) => {
+    const video = videoRefs.current[activeIndex];
+    if (video) video.currentTime = time;
+    setCurrentTime(time);
   };
 
   const move = useCallback((direction: 1 | -1) => {
@@ -226,7 +252,7 @@ function VideoFeed({ products, initialProductId, onOpenProduct, onBack }: { prod
 
   const handleTouchStart = (event: React.TouchEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
-    if (target.closest('select, input, iframe')) {
+    if (target.closest('select, input, iframe, [data-scrubber]')) {
       touchStart.current = null;
       return;
     }
@@ -255,7 +281,7 @@ function VideoFeed({ products, initialProductId, onOpenProduct, onBack }: { prod
   const windowEnd = Math.min(videos.length, activeIndex + 3);
   const visibleVideos = videos.slice(windowStart, windowEnd).map((item, offset) => ({ ...item, index: windowStart + offset }));
 
-  return <section className="relative h-[100dvh] min-h-0 w-full overflow-hidden bg-slate-950 sm:mx-auto sm:max-w-2xl sm:rounded-none">
+  return <section ref={sectionRef} className="relative h-[100dvh] min-h-0 w-full overflow-hidden bg-slate-950 sm:mx-auto sm:max-w-2xl sm:rounded-none">
     <div className="h-full overflow-hidden overscroll-none touch-pan-y" tabIndex={0} onWheel={handleWheel} onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd}
       onKeyDown={(event) => { if (event.key === 'ArrowDown' || event.key === 'PageDown') { event.preventDefault(); move(1); } if (event.key === 'ArrowUp' || event.key === 'PageUp') { event.preventDefault(); move(-1); } }}>
       <div className="relative h-full w-full">
@@ -267,13 +293,16 @@ function VideoFeed({ products, initialProductId, onOpenProduct, onBack }: { prod
           const fullProduct = products.find((item) => item.id === product.id);
           const inStock = (product.availability || product.delivery_type) === 'stock';
           const priceLabel = (product.min_price_tjs || 0) > 0 ? `${(product.min_price_tjs || 0).toLocaleString('ru-RU')}${(product.max_price_tjs || 0) > (product.min_price_tjs || 0) ? `–${(product.max_price_tjs || 0).toLocaleString('ru-RU')}` : ''} с.` : 'Цена по запросу';
-          const deliveryLabel = inStock ? 'В наличии' : 'Доставка из Китая';
           const isActive = index === activeIndex;
-          return <article key={`${product.id}-${src}`} className={`absolute inset-0 flex h-full w-full items-center justify-center bg-slate-950 transition-transform duration-500 ease-out ${transitioning ? '' : 'will-change-transform'}`} style={{ transform: `translateY(${(index - activeIndex) * 100}%)` }} onTouchStartCapture={() => { swipeConsumed.current = false; }} onClickCapture={(event) => { if (!swipeConsumed.current) return; swipeConsumed.current = false; event.preventDefault(); event.stopPropagation(); }} onClick={isActive ? revealControls : undefined}>
+          const videoSize = videoSizes[sourceKey];
+          const fit = videoFit(videoSize?.width || 0, videoSize?.height || 0, boxSize.width, boxSize.height);
+          return <article key={`${product.id}-${src}`} className={`absolute inset-0 flex h-full w-full items-center justify-center overflow-hidden bg-slate-950 transition-transform duration-500 ease-out ${transitioning ? '' : 'will-change-transform'}`} style={{ transform: `translateY(${(index - activeIndex) * 100}%)` }} onTouchStartCapture={() => { swipeConsumed.current = false; }} onClickCapture={(event) => { if (!swipeConsumed.current) return; swipeConsumed.current = false; event.preventDefault(); event.stopPropagation(); }} onClick={isActive && !youtubeId ? togglePlay : undefined}>
+            {isActive && !youtubeId && !fit.fills && <AmbientBackdrop video={videoRefs.current[index] || null} poster={product.main_image || undefined} active={mediaState === 'ready'} />}
             {product.main_image && isActive && <img src={product.main_image} alt="" className={`absolute inset-0 h-full w-full object-contain transition-opacity duration-300 ${mediaState === 'ready' ? 'opacity-0' : 'opacity-80'}`} />}
-            {youtubeId ? <iframe title={product.title} src={`https://www.youtube-nocookie.com/embed/${youtubeId}?autoplay=${isActive ? 1 : 0}&controls=1&playsinline=1&rel=0`} className="absolute inset-0 h-full w-full border-0" allow="autoplay; encrypted-media; picture-in-picture" allowFullScreen /> : <video ref={(element) => { videoRefs.current[index] = element; }} src={candidates[attempt]} poster={product.main_image || undefined} muted={muted} playsInline loop controls={isActive && showControls} preload={videoPreload(index, activeIndex)} onLoadStart={() => isActive && setMediaState('loading')} onLoadedData={(event) => { if (!isActive) return; setMediaState('ready'); setDuration(event.currentTarget.duration || 0); if (playing) void event.currentTarget.play().catch(() => { setPlaying(false); setMediaState('blocked'); }); }} onCanPlay={(event) => { if (!isActive) return; setMediaState('ready'); if (playing && event.currentTarget.paused) void event.currentTarget.play().catch(() => undefined); }} onPlaying={() => isActive && setMediaState('ready')} onWaiting={() => isActive && setMediaState('loading')} onError={() => { if (attempt < candidates.length - 1) { setSourceAttempts((current) => ({ ...current, [sourceKey]: attempt + 1 })); return; } if (isActive) setMediaState('error'); }} onTimeUpdate={(event) => { if (isActive) setCurrentTime(event.currentTarget.currentTime); }} onPlay={() => isActive && setPlaying(true)} onPause={() => isActive && setPlaying(false)} className="absolute inset-0 h-full w-full object-contain" />}
+            {youtubeId ? <iframe title={product.title} src={`https://www.youtube-nocookie.com/embed/${youtubeId}?autoplay=${isActive ? 1 : 0}&controls=1&playsinline=1&rel=0`} className="absolute inset-0 h-full w-full border-0" allow="autoplay; encrypted-media; picture-in-picture" allowFullScreen /> : <video ref={(element) => { videoRefs.current[index] = element; }} src={candidates[attempt]} poster={product.main_image || undefined} muted={muted} playsInline loop disablePictureInPicture preload={videoPreload(index, activeIndex)} onLoadStart={() => isActive && setMediaState('loading')} onLoadedMetadata={(event) => { const { videoWidth: width, videoHeight: height } = event.currentTarget; if (width && height) setVideoSizes((current) => current[sourceKey]?.width === width && current[sourceKey]?.height === height ? current : { ...current, [sourceKey]: { width, height } }); }} onLoadedData={(event) => { if (!isActive) return; setMediaState('ready'); setDuration(event.currentTarget.duration || 0); if (playing) void event.currentTarget.play().catch(() => { setPlaying(false); setMediaState('blocked'); }); }} onCanPlay={(event) => { if (!isActive) return; setMediaState('ready'); if (playing && event.currentTarget.paused) void event.currentTarget.play().catch(() => undefined); }} onPlaying={() => isActive && setMediaState('ready')} onWaiting={() => isActive && setMediaState('loading')} onError={() => { if (attempt < candidates.length - 1) { setSourceAttempts((current) => ({ ...current, [sourceKey]: attempt + 1 })); return; } if (isActive) setMediaState('error'); }} onTimeUpdate={(event) => { if (!isActive) return; setCurrentTime(event.currentTarget.currentTime); const length = event.currentTarget.duration; if (Number.isFinite(length) && length > 0) setDuration(length); }} onPlay={() => isActive && setPlaying(true)} onPause={() => isActive && setPlaying(false)} className="absolute inset-0 h-full w-full object-contain transition-transform duration-500 ease-out motion-reduce:transition-none" style={{ transform: `scale(${fit.scale})` }} />}
+            {isActive && <PlayPauseFlash state={flash} />}
             {isActive && mediaState !== 'ready' && !youtubeId && <div className="absolute inset-0 z-[1] flex items-center justify-center bg-slate-950/10">{mediaState === 'blocked' ? <button type="button" onClick={(event) => { event.stopPropagation(); const video = videoRefs.current[index]; if (video) void video.play().then(() => { setPlaying(true); setMediaState('ready'); }).catch(() => setMediaState('blocked')); }} className="rounded-full border border-white/30 bg-black/55 px-5 py-3 text-sm font-bold text-white backdrop-blur">Нажмите, чтобы смотреть</button> : mediaState === 'error' ? <div className="rounded-full bg-black/55 px-4 py-2 text-sm font-semibold text-white">Видео временно недоступно</div> : <div className="h-8 w-8 animate-spin rounded-full border-2 border-white/30 border-t-white" aria-label="Загрузка видео" />}</div>}
-            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-44 bg-gradient-to-t from-slate-950/90 via-slate-950/20 to-transparent" />
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-64 bg-gradient-to-t from-slate-950/95 via-slate-950/35 to-transparent" />
             <div className="absolute inset-x-0 top-0 z-10 flex items-start justify-between p-3 pt-[max(0.75rem,env(safe-area-inset-top))]">
               <button type="button" onClick={onBack} aria-label="Назад в каталог" className="flex h-9 w-9 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm"><span aria-hidden="true">←</span></button>
               <div className="flex items-center gap-2">
@@ -284,13 +313,9 @@ function VideoFeed({ products, initialProductId, onOpenProduct, onBack }: { prod
                 <ProductShareButton product={(fullProduct || product) as Product} className="z-20" menuAlignment="right" />
               </div>
             </div>
-            {!youtubeId && isActive && showControls && duration > 0 && <div className="absolute inset-x-3 bottom-[max(6rem,calc(env(safe-area-inset-bottom)+5.5rem))] z-10 sm:inset-x-4"><label className="block rounded-full bg-black/45 px-3 py-1.5 backdrop-blur-sm" aria-label="Позиция видео"><span className="sr-only">Позиция видео</span><input type="range" min="0" max={duration} step="0.1" value={currentTime} onChange={(event) => { const nextTime = Number(event.target.value); const video = videoRefs.current[index]; if (video) video.currentTime = nextTime; setCurrentTime(nextTime); }} className="h-1.5 w-full accent-emerald-400" /></label></div>}
-            <div className="absolute inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-10 sm:inset-x-4">
-              <button type="button" onClick={() => fullProduct && onOpenProduct(fullProduct)} className="relative flex max-h-24 w-full items-center gap-2 overflow-hidden rounded-xl border border-white/15 bg-slate-950/80 p-2 text-left text-white shadow-[0_8px_26px_rgba(0,0,0,0.36)] backdrop-blur-xl transition hover:border-emerald-300/50">
-                <span className="relative h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-white/10 ring-1 ring-white/20">{galleryImages.map((image, imageIndex) => <img key={image} src={image} alt="" loading={imageIndex <= galleryIndex + 1 ? 'eager' : 'lazy'} className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-200 motion-reduce:transition-none ${imageIndex === galleryIndex ? 'opacity-100' : 'opacity-0'}`} />)}{galleryImages.length > 1 && <span className="absolute bottom-0.5 right-0.5 rounded-full bg-black/60 px-1 py-0.5 text-[8px] font-bold">{galleryIndex + 1}/{galleryImages.length}</span>}</span>
-                <span className="min-w-0 flex-1"><span className="block line-clamp-1 text-[11px] font-semibold leading-tight">{product.title}</span><span className="mt-1 flex items-center gap-2"><span className="text-xs font-extrabold tracking-tight">{priceLabel}</span><span className={`inline-flex items-center gap-1 text-[9px] font-semibold ${inStock ? 'text-emerald-300' : 'text-amber-200'}`}><span className={`h-1.5 w-1.5 rounded-full ${inStock ? 'bg-emerald-400' : 'bg-amber-300'}`} />{deliveryLabel}</span></span></span>
-                <span className="shrink-0 rounded-lg bg-emerald-400 px-2 py-1.5 text-[10px] font-extrabold text-slate-950">Товар</span>
-              </button>
+            <div className="absolute inset-x-2.5 bottom-[max(0.6rem,env(safe-area-inset-bottom))] z-10 sm:inset-x-4">
+              {!youtubeId && isActive && duration > 0 && <VideoScrubber currentTime={currentTime} duration={duration} onSeek={seekTo} />}
+              {isActive && <VideoProductCard key={`${product.id}-${index}`} title={product.title} priceLabel={priceLabel} inStock={inStock} images={galleryImages} galleryIndex={galleryIndex} onOpen={() => fullProduct && onOpenProduct(fullProduct)} />}
             </div>
           </article>;
         })}
@@ -1108,7 +1133,7 @@ export default function App() {
       {/* ======================================================== */}
       {/* 2. ОСНОВНОЙ КОНТЕНТ */}
       {/* ======================================================== */}
-      <main className={`flex w-full max-w-7xl flex-1 flex-col px-2.5 sm:mx-auto sm:px-6 lg:px-8 ${currentView === 'video' ? 'h-[100dvh] min-h-0 max-w-none px-0 pb-0 pt-0 sm:h-[100dvh] sm:px-0 sm:py-0' : `pb-[calc(4rem+env(safe-area-inset-bottom))] sm:pb-6 ${currentView === 'catalog' ? 'pt-1 sm:pt-1.5' : 'pt-2.5 sm:pt-6'}`}`}>
+      <main className={`flex w-full flex-1 flex-col sm:mx-auto ${currentView === 'video' ? 'h-[100dvh] min-h-0' : `max-w-7xl px-2.5 sm:px-6 lg:px-8 pb-[calc(4rem+env(safe-area-inset-bottom))] sm:pb-6 ${currentView === 'catalog' ? 'pt-1 sm:pt-1.5' : 'pt-2.5 sm:pt-6'}`}`}>
         
         {currentView === 'faq' && (
           <section className="mx-auto max-w-3xl space-y-4 py-5">

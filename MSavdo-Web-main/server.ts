@@ -23,6 +23,7 @@ import { importVariantInstructions } from './src/utils/importAiPrompt.js';
 import { calculatePromotions } from './src/utils/promotions.js';
 import { shuffleVideoItems } from './src/utils/videoShuffle.js';
 import { isMirrorableVideoUrl, LITE_VIDEO_VERSION, liteVideoFfmpegArgs, needsLiteVideo, nextVideoMirrorAttemptAt, videoLiteKey, videoMirrorKey, videoMirrorPublicUrl } from './src/utils/videoMirror.js';
+import { parseReelProbe, reelFfmpegArgs, reelProblem } from './src/utils/instagramReel.js';
 import type { Promotion } from './src/utils/promotions.js';
 import { requestTokenPlanChat, requestTokenPlanSuggestion } from './src/utils/tokenPlan.js';
 import { proofreadDescriptionSegments } from './src/utils/descriptionProofread.js';
@@ -6775,6 +6776,9 @@ async function mirrorProductVideo(row: { source_url: string; object_key: string;
 
 // ffmpeg is in the Docker image; on a machine without it light copies are simply not made.
 let ffmpegAvailable = true;
+// One ffmpeg at a time: light copies and Instagram Reels never run together on the small server.
+let liteVideoRunning = false;
+let reelWorkerRunning = false;
 
 function runMediaTool(command: string, args: string[], timeoutMs: number): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -6911,8 +6915,14 @@ async function runVideoMirrorPass(): Promise<void> {
       const liteDue = db.prepare("SELECT source_url, object_key, lite_attempts, lite_key FROM video_mirrors WHERE status = 'done' AND lite_version < ? AND lite_next_at <= ? ORDER BY lite_key IS NOT NULL, lite_attempts ASC, updated_at DESC LIMIT 5")
         .all(LITE_VIDEO_VERSION, Date.now()) as Array<{ source_url: string; object_key: string; lite_attempts: number; lite_key: string | null }>;
       for (const row of liteDue) {
-        if (!ffmpegAvailable || availableMemoryMb() < 120) break;
-        if (active.has(row.source_url)) await makeLiteVideo(row);
+        if (!ffmpegAvailable || reelWorkerRunning || availableMemoryMb() < 120) break;
+        if (!active.has(row.source_url)) continue;
+        liteVideoRunning = true;
+        try {
+          await makeLiteVideo(row);
+        } finally {
+          liteVideoRunning = false;
+        }
       }
     }
   } catch (error) {
@@ -6927,6 +6937,277 @@ if (isVideoMirrorEnabled) {
   setTimeout(() => { void runVideoMirrorPass(); }, 20_000);
   setInterval(() => { void runVideoMirrorPass(); }, 60_000);
 }
+
+// --- Instagram Reels from product videos: one click in the admin panel ---
+// The Reel is made from the R2 copy and kept in a temporary file only while Instagram downloads it.
+db.exec(`CREATE TABLE IF NOT EXISTS instagram_reels (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  product_id INTEGER NOT NULL,
+  source_url TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL DEFAULT 'queued',
+  media_id TEXT,
+  permalink TEXT,
+  error TEXT,
+  queued_at INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0
+)`);
+
+type InstagramReelRow = { id: number; product_id: number; source_url: string; queued_at: number };
+
+/** Instagram may have published the Reel although the answer was lost: never retried without a look. */
+class InstagramReelUncertainError extends Error {}
+
+const reelTempDir = path.join(os.tmpdir(), 'msavdo-reels');
+fs.rmSync(reelTempDir, { recursive: true, force: true });
+fs.mkdirSync(reelTempDir, { recursive: true });
+const reelPublicBaseUrl = (process.env.PUBLIC_BASE_URL || 'https://api.msavdo.shop').replace(/\/+$/, '');
+/** Unguessable name → temporary file; a link works only while its Reel is being published. */
+const servedReelFiles = new Map<string, string>();
+let reelWorkerBlockedUntil = 0;
+const reelSpamPauseMs = 3 * 60 * 60 * 1000;
+
+app.get('/media/reels/:file', (req, res) => {
+  const match = /^([a-f0-9]{48})\.mp4$/.exec(req.params.file);
+  const file = match ? servedReelFiles.get(match[1]) : undefined;
+  if (!file) return res.status(404).end();
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Robots-Tag', 'noindex');
+  return res.sendFile(file, { headers: { 'Content-Type': 'video/mp4' } }, (error) => {
+    if (error && !res.headersSent) res.status(404).end();
+  });
+});
+
+function reelErrorText(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/2207051/.test(message)) {
+    return `Instagram временно ограничил публикации через API (защита от спама). Новые Reels пойдут не раньше чем через 3 часа. ${message}`;
+  }
+  return message;
+}
+
+function reelCaptionProduct(productId: number) {
+  return db.prepare(`
+    SELECT p.id, p.title, p.description, MIN(CASE WHEN v.price_tjs > 0 THEN v.price_tjs END) AS price_tjs
+    FROM products p LEFT JOIN product_variants v ON v.product_id = p.id
+    WHERE p.id = ? AND p.status = 'active' GROUP BY p.id
+  `).get(productId) as { id: number; title: string; description: string | null; price_tjs: number | null } | undefined;
+}
+
+/** Looks for this Reel among the latest posts: the caption starts with the product title. */
+async function findPublishedReel(userId: string, token: string, title: string, since: number): Promise<{ id: string; permalink: string } | null> {
+  const recent = await instagramRequest(`/${encodeURIComponent(userId)}/media`, 'GET', {
+    fields: 'id,caption,timestamp,permalink,media_product_type', limit: '15', access_token: token,
+  });
+  const items = Array.isArray(recent.data) ? recent.data as Array<Record<string, unknown>> : [];
+  const head = title.trim().slice(0, 60);
+  const found = items.find((item) => item.media_product_type === 'REELS'
+    && String(item.caption || '').startsWith(head)
+    && Date.parse(String(item.timestamp || '')) >= since - 2 * 60_000);
+  return found ? { id: String(found.id), permalink: String(found.permalink || '') } : null;
+}
+
+/** Instagram downloads and checks a video for a minute or more; a Reel is given up to 10 minutes. */
+async function waitForReelContainer(containerId: string, token: string): Promise<void> {
+  let networkErrors = 0;
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10_000));
+    let status: Record<string, unknown>;
+    try {
+      status = await instagramRequest(`/${encodeURIComponent(containerId)}`, 'GET', { fields: 'status_code,status', access_token: token });
+      networkErrors = 0;
+    } catch (error) {
+      if (++networkErrors >= 4) throw error;
+      continue;
+    }
+    if (status.status_code === 'FINISHED') return;
+    if (status.status_code === 'ERROR' || status.status_code === 'EXPIRED') {
+      throw new Error(`Instagram не принял ролик${typeof status.status === 'string' ? `: ${status.status}` : ''}.`);
+    }
+  }
+  throw new Error('Instagram не обработал ролик за 10 минут. Опубликуйте снова позже.');
+}
+
+async function publishInstagramReel(row: InstagramReelRow): Promise<void> {
+  const product = reelCaptionProduct(row.product_id);
+  if (!product) throw new Error('Товар не активен или удалён.');
+  const userId = getSetting('instagram_user_id', '').trim();
+  if (!userId) throw new Error('Не указан Instagram professional account ID.');
+  const token = readInstagramToken();
+  const mirror = db.prepare("SELECT object_key FROM video_mirrors WHERE source_url = ? AND status = 'done'").get(row.source_url) as { object_key: string } | undefined;
+  if (!mirror) throw new Error('Копия видео в хранилище ещё не готова.');
+
+  // The original copy, not the light 360p one: the Reel should look sharp.
+  const input = videoMirrorPublicUrl(VIDEO_CDN_BASE_URL, mirror.object_key);
+  const info = parseReelProbe(JSON.parse(await runMediaTool('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', input], 60_000)));
+  const problem = reelProblem(info);
+  if (problem) throw new Error(problem);
+
+  const fileToken = crypto.randomBytes(24).toString('hex');
+  const file = path.join(reelTempDir, `${fileToken}.mp4`);
+  try {
+    await runMediaTool('ffmpeg', reelFfmpegArgs(input, file, info), 20 * 60_000);
+    if ((await fs.promises.stat(file)).size > 300 * 1024 * 1024) throw new Error('Ролик получился больше 300 МБ, Instagram его не примет.');
+    servedReelFiles.set(fileToken, file);
+    db.prepare("UPDATE instagram_reels SET status = 'processing', updated_at = ? WHERE id = ?").run(Date.now(), row.id);
+
+    const container = await instagramRequest(`/${encodeURIComponent(userId)}/media`, 'POST', {
+      media_type: 'REELS',
+      video_url: `${reelPublicBaseUrl}/media/reels/${fileToken}.mp4`,
+      caption: instagramCaption(product),
+      share_to_feed: 'true',
+      access_token: token,
+    });
+    const containerId = typeof container.id === 'string' ? container.id : '';
+    if (!containerId) throw new Error('Instagram не вернул ID контейнера.');
+    await waitForReelContainer(containerId, token);
+
+    let mediaId = '';
+    let publishError: unknown = null;
+    try {
+      const result = await instagramRequest(`/${encodeURIComponent(userId)}/media_publish`, 'POST', { creation_id: containerId, access_token: token });
+      mediaId = typeof result.id === 'string' ? result.id.trim() : '';
+    } catch (error) {
+      publishError = error;
+    }
+    let permalink = '';
+    if (!mediaId) {
+      // The post may be live even when the answer says otherwise: look before saying it failed.
+      const found = await findPublishedReel(userId, token, product.title, row.queued_at).catch(() => null);
+      if (!found) {
+        throw new InstagramReelUncertainError(`Instagram не подтвердил публикацию. Проверьте профиль, прежде чем публиковать снова. ${reelErrorText(publishError || 'Нет ID публикации.')}`);
+      }
+      mediaId = found.id;
+      permalink = found.permalink;
+    }
+    if (!permalink) {
+      const media = await instagramRequest(`/${encodeURIComponent(mediaId)}`, 'GET', { fields: 'permalink', access_token: token }).catch(() => ({} as Record<string, unknown>));
+      permalink = typeof media.permalink === 'string' ? media.permalink : '';
+    }
+    db.prepare("UPDATE instagram_reels SET status = 'published', media_id = ?, permalink = ?, error = NULL, updated_at = ? WHERE id = ?")
+      .run(mediaId, permalink || null, Date.now(), row.id);
+  } finally {
+    servedReelFiles.delete(fileToken);
+    await fs.promises.rm(file, { force: true });
+  }
+}
+
+async function processReelQueue(): Promise<void> {
+  if (reelWorkerRunning || liteVideoRunning || !ffmpegAvailable || Date.now() < reelWorkerBlockedUntil) return;
+  const row = db.prepare("SELECT id, product_id, source_url, queued_at FROM instagram_reels WHERE status = 'queued' ORDER BY queued_at LIMIT 1")
+    .get() as InstagramReelRow | undefined;
+  // A Reel waits in the queue while the server is short of memory.
+  if (!row || availableMemoryMb() < 200) return;
+  reelWorkerRunning = true;
+  try {
+    const claim = db.prepare("UPDATE instagram_reels SET status = 'rendering', error = NULL, updated_at = ? WHERE id = ? AND status = 'queued'").run(Date.now(), row.id);
+    if (claim.changes !== 1) return;
+    try {
+      await publishInstagramReel(row);
+    } catch (error) {
+      const missingTool = (error as NodeJS.ErrnoException)?.code === 'ENOENT';
+      if (missingTool) ffmpegAvailable = false;
+      const message = missingTool ? 'На сервере нет ffmpeg.' : reelErrorText(error);
+      if (/2207051/.test(message)) reelWorkerBlockedUntil = Date.now() + reelSpamPauseMs;
+      db.prepare('UPDATE instagram_reels SET status = ?, error = ?, updated_at = ? WHERE id = ?')
+        .run(error instanceof InstagramReelUncertainError ? 'uncertain' : 'failed', message.slice(0, 1000), Date.now(), row.id);
+      console.warn('[Instagram Reel]', row.product_id, message.slice(0, 300));
+    }
+  } finally {
+    reelWorkerRunning = false;
+  }
+}
+
+// After a restart: a Reel that was being made is made again. One that was with Instagram is looked up.
+db.prepare("UPDATE instagram_reels SET status = 'queued', updated_at = ? WHERE status = 'rendering'").run(Date.now());
+setTimeout(async () => {
+  const stuck = db.prepare("SELECT r.id, r.queued_at, p.title FROM instagram_reels r JOIN products p ON p.id = r.product_id WHERE r.status = 'processing'")
+    .all() as Array<{ id: number; queued_at: number; title: string }>;
+  for (const reel of stuck) {
+    let found: { id: string; permalink: string } | null = null;
+    let checked = false;
+    try {
+      found = await findPublishedReel(getSetting('instagram_user_id', '').trim(), readInstagramToken(), reel.title, reel.queued_at);
+      checked = true;
+    } catch { /* Instagram unreachable: the admin checks by hand */ }
+    if (found) {
+      db.prepare("UPDATE instagram_reels SET status = 'published', media_id = ?, permalink = ?, error = NULL, updated_at = ? WHERE id = ?")
+        .run(found.id, found.permalink || null, Date.now(), reel.id);
+    } else {
+      db.prepare('UPDATE instagram_reels SET status = ?, error = ?, updated_at = ? WHERE id = ?').run(
+        checked ? 'failed' : 'uncertain',
+        checked
+          ? 'Сервер перезапускался во время публикации, ролик не вышел. Можно опубликовать снова.'
+          : 'Сервер перезапускался во время публикации. Проверьте профиль, прежде чем публиковать снова.',
+        Date.now(), reel.id,
+      );
+    }
+  }
+}, 15_000);
+
+app.get('/api/admin/instagram/reels', requireAdmin, (_req, res) => {
+  const products = db.prepare("SELECT id, title, main_image, images, video_url, video_urls, youtube_url FROM products WHERE status = 'active' ORDER BY id DESC")
+    .all() as Array<{ id: number; title: string; main_image: string | null; images: string | null; video_url: string | null; video_urls: string | null; youtube_url: string | null }>;
+  const reels = new Map((db.prepare('SELECT source_url, status, permalink, error, updated_at FROM instagram_reels').all() as Array<{
+    source_url: string; status: string; permalink: string | null; error: string | null; updated_at: number;
+  }>).map((reel) => [reel.source_url, reel]));
+  const items: Array<Record<string, unknown>> = [];
+  for (const product of products) {
+    const sources = normalizeVideoUrls(product.video_urls, product.youtube_url || product.video_url || '');
+    sources.forEach((src, index) => {
+      const previewUrl = mirroredVideoUrls.get(src);
+      if (!previewUrl) return;
+      const reel = reels.get(src);
+      items.push({
+        product_id: product.id,
+        title: product.title,
+        image: getProductImageSources(product.main_image, product.images, [])[0] || '',
+        source_url: src,
+        video_index: index,
+        video_count: sources.length,
+        preview_url: previewUrl,
+        reel: reel ? { status: reel.status, permalink: reel.permalink, error: reel.error, updated_at: reel.updated_at } : null,
+      });
+    });
+  }
+  return res.json({
+    configured: Boolean(getSetting('instagram_user_id', '').trim() && getSetting('instagram_access_token_encrypted', '')),
+    paused_until: reelWorkerBlockedUntil > Date.now() ? reelWorkerBlockedUntil : null,
+    items,
+  });
+});
+
+app.post('/api/admin/instagram/reels', requireAdmin, (req, res) => {
+  const productId = Number(req.body?.product_id);
+  const sourceUrl = String(req.body?.source_url || '');
+  if (!Number.isSafeInteger(productId) || productId <= 0 || !sourceUrl) return res.status(400).json({ error: 'Не указан товар или видео.' });
+  if (!getSetting('instagram_user_id', '').trim() || !getSetting('instagram_access_token_encrypted', '')) {
+    return res.status(400).json({ error: 'Сначала подключите Instagram в настройках админки.' });
+  }
+  const product = db.prepare("SELECT video_url, video_urls, youtube_url FROM products WHERE id = ? AND status = 'active'").get(productId) as {
+    video_url: string | null; video_urls: string | null; youtube_url: string | null;
+  } | undefined;
+  if (!product) return res.status(404).json({ error: 'Активный товар не найден.' });
+  if (!normalizeVideoUrls(product.video_urls, product.youtube_url || product.video_url || '').includes(sourceUrl)) {
+    return res.status(400).json({ error: 'У товара нет такого видео.' });
+  }
+  if (!mirroredVideoUrls.has(sourceUrl)) return res.status(409).json({ error: 'Копия видео в хранилище ещё не готова, попробуйте через пару минут.' });
+  const existing = db.prepare('SELECT status FROM instagram_reels WHERE source_url = ?').get(sourceUrl) as { status: string } | undefined;
+  if (existing && ['queued', 'rendering', 'processing'].includes(existing.status)) return res.status(409).json({ error: 'Это видео уже публикуется.' });
+  if (existing?.status === 'published' && req.body?.force !== true) return res.status(409).json({ error: 'Это видео уже опубликовано в Instagram.' });
+  if (existing?.status === 'uncertain' && req.body?.force !== true) {
+    return res.status(409).json({ error: 'Сначала проверьте профиль Instagram: прошлая публикация могла выйти.' });
+  }
+  const now = Date.now();
+  db.prepare(`
+    INSERT INTO instagram_reels (product_id, source_url, status, queued_at, updated_at) VALUES (?, ?, 'queued', ?, ?)
+    ON CONFLICT(source_url) DO UPDATE SET product_id = excluded.product_id, status = 'queued', media_id = NULL, permalink = NULL,
+      error = NULL, queued_at = excluded.queued_at, updated_at = excluded.updated_at
+  `).run(productId, sourceUrl, now, now);
+  void processReelQueue();
+  return res.json({ success: true, reel: { status: 'queued', permalink: null, error: null, updated_at: now } });
+});
+
+if (isVideoMirrorEnabled) setInterval(() => { void processReelQueue(); }, 15_000);
 
 const videoProxyRateLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -7855,7 +8136,7 @@ function makeSearchDescription(
 app.get('/robots.txt', (_req, res) => {
   if (_req.hostname === 'api.msavdo.shop') {
     return res.type('text/plain').send(
-      'User-agent: *\nDisallow: /\nAllow: /product-image/\nAllow: /uploads/\n'
+      'User-agent: *\nDisallow: /\nAllow: /product-image/\nAllow: /uploads/\nAllow: /media/reels/\n'
     );
   }
   res.type('text/plain').send(

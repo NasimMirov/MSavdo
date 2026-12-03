@@ -48,6 +48,7 @@ import { ExportCodeModal } from './ExportCodeModal';
 import { PromotionsAdmin } from './PromotionsAdmin';
 import { ProductDiscountsAdmin } from './ProductDiscountsAdmin';
 import { ProductReviewsAdmin } from './ProductReviewsAdmin';
+import { InstagramReelsAdmin } from './InstagramReelsAdmin';
 import { apiFetch, apiUrl } from '../api';
 import { useI18n } from '../i18n';
 import { COLOR_IMAGE_SPEC_PREFIX, extractProductColors, normalizeProductColor, removeProductColor } from '../utils/productDescription';
@@ -123,7 +124,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const adminFetch = (url: string, options: RequestInit = {}) => apiFetch(url, options);
 
   // Состояния админки
-  const [activeTab, setActiveTab] = useState<'products' | 'orders' | 'visitors' | 'searches' | 'feedback' | 'reviews' | 'promotions' | 'discounts' | 'gemini_ai' | 'settings' | 'content'>('products');
+  const [activeTab, setActiveTab] = useState<'products' | 'orders' | 'visitors' | 'searches' | 'feedback' | 'reviews' | 'promotions' | 'discounts' | 'instagram_reels' | 'gemini_ai' | 'settings' | 'content'>('products');
   const [adminProducts, setAdminProducts] = useState<any[]>([]);
   const [adminProductsTotal, setAdminProductsTotal] = useState(0);
   const [adminProductsHasMore, setAdminProductsHasMore] = useState(false);
@@ -2299,6 +2300,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               { id: 'orders' as const, label: t('adminOrders'), icon: <Package className="h-4 w-4 text-amber-400" />, action: () => { setActiveTab('orders'); loadOrders(); }, badge: orders.length || undefined },
               { id: 'discounts' as const, label: 'Скидки', icon: <Percent className="h-4 w-4 text-amber-500" />, action: () => setActiveTab('discounts') },
               { id: 'promotions' as const, label: 'Акции', icon: <Sparkles className="h-4 w-4 text-purple-400" />, action: () => setActiveTab('promotions') },
+              { id: 'instagram_reels' as const, label: 'Reels в Instagram', icon: <Instagram className="h-4 w-4 text-pink-500" />, action: () => setActiveTab('instagram_reels') },
             ],
           },
           {
@@ -2384,6 +2386,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         </section>
       )}
       {activeTab === 'reviews' && <ProductReviewsAdmin />}
+      {activeTab === 'instagram_reels' && <InstagramReelsAdmin onOpenSettings={() => setActiveTab('settings')} />}
       {activeTab === 'content' && (
         <section className="space-y-4 py-4">
           <div className="flex flex-wrap items-center justify-between gap-3">

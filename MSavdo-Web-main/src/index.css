@@ -122,6 +122,28 @@ html[data-theme="dark"] .site-backdrop[data-surface="admin"] {
 .animate-scale-up { animation: scale-up 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 .animate-slide-in { animation: slide-in 280ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 
+/* Video feed: the product card rises in with each new video, its photo slowly zooms,
+   the button glows once, and a tap on the video flashes a pause/play sign. */
+@keyframes feed-card-in {
+  0% { opacity: 0; transform: translateY(18px) scale(0.97); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes feed-kenburns { from { transform: scale(1); } to { transform: scale(1.14); } }
+@keyframes feed-cta-glow {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
+  40% { box-shadow: 0 0 0 7px rgba(52, 211, 153, 0.28); }
+}
+@keyframes feed-flash {
+  0% { opacity: 0; transform: scale(0.7); }
+  25% { opacity: 1; transform: scale(1); }
+  75% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.15); }
+}
+.feed-card { animation: feed-card-in 520ms cubic-bezier(0.2, 0.8, 0.2, 1) 120ms both; }
+.feed-kenburns { animation: feed-kenburns 6s ease-out both; }
+.feed-cta { animation: feed-cta-glow 1.4s ease-out 700ms 2; }
+.feed-flash { animation: feed-flash 700ms ease-out both; }
+
 /* Product photo carousel: a draggable track, follows finger/mouse, snaps with a spring. */
 .photo-track {
   display: flex;
