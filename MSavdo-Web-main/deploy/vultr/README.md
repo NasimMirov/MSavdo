@@ -64,9 +64,9 @@ Vultr automatic backups cover the instance's active filesystem, not attached blo
 
 ## Animated promo on Instagram Reels and TikTok clips
 
-Every clip the API publishes to Instagram Reels or TikTok gets an animated M.Savdo promo at the top (inside the Reels/TikTok safe area). The promo is about 10 seconds long: in a cartoon window, 3D tiles named after Chinese marketplaces (1688, POIZON, Pinduoduo, Taobao, Alibaba; drawn in their colours, not their logos) circle, merge and turn into the M.Savdo logo with msavdo.shop. A finger taps it, «Ищу товар…» is typed into a search field, 3D products pop in, then «Заказывайте товары из Китая легко!». After that a small logo badge stays in the corner until the clip ends. A clip shorter than the promo simply ends mid-animation.
+Every clip the API publishes to Instagram Reels or TikTok gets an animated M.Savdo promo at the top (inside the Reels/TikTok safe area). The promo is about 10 seconds long and has no window or background, only objects over the video: the logos of Chinese marketplaces (1688, POIZON, Pinduoduo, Taobao, Alibaba) on 3D tiles circle, merge and turn into the M.Savdo logo with msavdo.shop. A finger taps it, «Ищу товар…» is typed into a search field, 3D products pop in, then «Заказывайте товары из Китая легко!». After that a small logo badge stays in the corner until the clip ends. A clip shorter than the promo simply ends mid-animation.
 
-The animation is a ready-made file with transparency, `server-assets/reel-promo.webm` (VP9, about 1.2 MB). The server lays it over the video in the same ffmpeg pass that makes the 720x1280 clip (`src/utils/reelBranding.ts`), so the video is encoded once and the sound is kept. The server needs no fonts or browser; Debian's `ffmpeg` already in the image reads the transparency through libvpx. To deploy:
+The animation is a ready-made file with transparency, `server-assets/reel-promo.webm` (VP9, about 2 MB). The server lays it over the video in the same ffmpeg pass that makes the 720x1280 clip (`src/utils/reelBranding.ts`), so the video is encoded once and the sound is kept. The server needs no fonts or browser; Debian's `ffmpeg` already in the image reads the transparency through libvpx. To deploy:
 
 ```sh
 cd /opt/msavdo/MSavdo-Web-main
@@ -82,4 +82,4 @@ If the promo cannot be added (file missing, ffmpeg error), the clip is published
 docker compose -f deploy/vultr/docker-compose.yml logs --since 1h api | grep "Video branding"
 ```
 
-`VIDEO_BRANDING=off` in `.env` publishes clips without the promo. To change the animation, edit `scripts/render-reel-promo.mjs` and run `node scripts/render-reel-promo.mjs` on Windows (it uses Segoe UI Black and needs ffmpeg). Then commit the new `server-assets/reel-promo.webm`.
+`VIDEO_BRANDING=off` in `.env` publishes clips without the promo. To change the animation, edit `scripts/render-reel-promo.mjs` and run `node scripts/render-reel-promo.mjs` on Windows (it uses Segoe UI Black and needs ffmpeg). The marketplace logos are read from `scripts/assets/marketplaces/` (`1688`, `poizon`, `pinduoduo`, `taobao`, `alibaba`, as `.png` or `.svg`); a missing logo becomes a coloured tile with the name. Then commit the new `server-assets/reel-promo.webm`.

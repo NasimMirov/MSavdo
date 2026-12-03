@@ -1,11 +1,12 @@
 // M.Savdo promo on clips the server publishes to Instagram Reels and TikTok.
 //
 // server-assets/reel-promo.webm is a ready-made animation with transparency (720x720, 30 fps, ≈10 s), drawn by
-// scripts/render-reel-promo.mjs: in a cartoon window, 3D tiles named after Chinese marketplaces circle, merge
-// and turn into the M.Savdo logo with msavdo.shop; a finger taps it, «Ищу товар…» is typed into a search field,
-// floating 3D products pop in, then «Заказывайте товары из Китая легко!», and the window shrinks into a small
-// logo badge. It is laid over the top of the 720x1280 clip in the same ffmpeg pass that makes the clip, so the
-// video is encoded once. After the animation ends its last frame (the badge) stays to the end.
+// scripts/render-reel-promo.mjs. It has no window or background, only objects over the video: the logos of
+// Chinese marketplaces on 3D tiles circle, merge and turn into the M.Savdo logo with msavdo.shop; a finger taps
+// it, «Ищу товар…» is typed into a search field, floating 3D products pop in, then «Заказывайте товары из Китая
+// легко!», and everything shrinks into a small logo badge. It is laid over the top of the 720x1280 clip in the
+// same ffmpeg pass that makes the clip, so the video is encoded once. After the animation ends its last frame
+// (the badge) stays to the end.
 //
 // Everything in it is drawn inside the area Reels and TikTok leave free: below the top bar (≈130 px)
 // and far above the captions and the like/comment/share column at the bottom.

@@ -1,14 +1,18 @@
 // Draws the animated M.Savdo promo that the server puts on top of every Reels/TikTok clip
-// and saves it as server-assets/reel-promo.webm (720x720, 30 fps, VP9 with transparency, < 2 MB).
+// and saves it as server-assets/reel-promo.webm (720x720, 30 fps, VP9 with transparency, about 2 MB).
 //
-// Story (≈10 s): a cartoon browser window pops up; five glossy 3D tiles named after Chinese marketplaces
-// (1688, POIZON, Pinduoduo, Taobao, Alibaba — our own drawings in their colours, not their logos) circle like
-// a carousel, spin faster, merge in a flash and turn into the M.Savdo logo with msavdo.shop. Then a finger taps
-// the logo, a search field opens and «Ищу товар…» is typed, three floating 3D products (no cards, no
-// background) pop in, the finger picks one, a yellow wave turns the window into «Заказывайте товары из Китая
-// легко!», and the window shrinks into a small logo badge that stays in the corner for the rest of the clip.
+// Story (≈10 s), with no window or background: only the objects float over the video. The real logos of
+// five Chinese marketplaces (1688, POIZON, Pinduoduo, Taobao, Alibaba) sit on glossy 3D tiles, circle like a
+// carousel, spin faster, merge in a flash and turn into the M.Savdo logo with msavdo.shop. Then a finger taps
+// the logo, a search field opens and «Ищу товар…» is typed, three floating 3D products pop in, the finger picks
+// one, «Заказывайте товары из Китая легко!» pops up word by word, and everything shrinks into a small logo
+// badge that stays in the corner for the rest of the clip.
 //
-// The overlay covers the top of the 720x1280 frame; the window starts at y≈132, below the Reels/TikTok top bar.
+// The logos are read from scripts/assets/marketplaces/<key>.svg|png (key: 1688, poizon, pinduoduo, taobao,
+// alibaba). A square image (an app icon) fills the tile; a wide one (a wordmark) sits on a white tile.
+// A missing file falls back to a tile in the marketplace's colour with its name.
+//
+// The overlay covers the top of the 720x1280 frame; nothing is drawn above y≈130, below the Reels/TikTok top bar.
 // Run on Windows (Segoe UI Black is the font): node scripts/render-reel-promo.mjs
 // Needs ffmpeg in PATH. Frames go to .scratch/reel-promo/frames.
 import { execFileSync } from 'node:child_process';
@@ -19,6 +23,7 @@ import sharp from 'sharp';
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
 const FRAMES_DIR = path.join(ROOT, '.scratch', 'reel-promo', 'frames');
 const OUTPUT = path.join(ROOT, 'server-assets', 'reel-promo.webm');
+const LOGOS_DIR = process.env.REEL_LOGOS_DIR || path.join(ROOT, 'scripts', 'assets', 'marketplaces');
 const W = 720;
 const H = 720;
 const FPS = 30;
@@ -57,9 +62,9 @@ async function textWidth(text, size) {
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 
 // ---------- layout ----------
+// WIN is only the frame of reference now (the scene's centre and where the logo parks); nothing draws it.
 const WIN = { x: 70, y: 196, w: 580, h: 370, r: 38 };
 const HEADER_H = 72;
-const BODY_TOP = WIN.y + HEADER_H;
 const WIN_CX = WIN.x + WIN.w / 2;
 const WIN_CY = WIN.y + WIN.h / 2;
 const TILE_BIG = { cx: 360, cy: 372, size: 148 };
@@ -69,16 +74,36 @@ const SEARCH_BTN = { cx: SEARCH.x + SEARCH.w - 40, cy: SEARCH.y + SEARCH.h / 2 }
 const PRODUCTS = [190, 360, 530].map((cx) => ({ cx, cy: 462 }));
 const BADGE = { x: 44, y: 196, h: 64 };
 const PROMPT = 'Ищу товар…';
-const RING = { cx: 360, cy: TILE_BIG.cy + 30, rx: 190, ry: 76, tile: 92 };
+const RING = { cx: 360, cy: TILE_BIG.cy + 30, rx: 200, ry: 80, tile: 110 };
 
-// Our own glossy tiles in the marketplaces' colours (names only, no trademarked artwork).
+// Tile colours per marketplace; `logo` is filled in by loadMarketLogos() when the logo file is there.
 const MARKETS = [
-  { name: '1688', top: '#ff8a4c', base: '#ff5a1f', side: '#b83a0a', ink: '#fff' },
-  { name: 'POIZON', top: '#4a4a4a', base: '#1d1d1d', side: '#000000', ink: '#fff' },
-  { name: 'Pinduoduo', top: '#ff6a5e', base: '#e02e24', side: '#9c1710', ink: '#fff' },
-  { name: 'Taobao', top: '#ffb04a', base: '#ff7a00', side: '#b65200', ink: '#fff' },
-  { name: 'Alibaba', top: '#ffa04d', base: '#ff6a00', side: '#b84700', ink: '#fff' },
+  { key: '1688', name: '1688', top: '#ff8a4c', base: '#ff5a1f', side: '#b83a0a', ink: '#fff' },
+  { key: 'poizon', name: 'POIZON', top: '#4a4a4a', base: '#1d1d1d', side: '#000000', ink: '#fff' },
+  { key: 'pinduoduo', name: 'Pinduoduo', top: '#ff6a5e', base: '#e02e24', side: '#9c1710', ink: '#fff' },
+  { key: 'taobao', name: 'Taobao', top: '#ffb04a', base: '#ff7a00', side: '#b65200', ink: '#fff' },
+  { key: 'alibaba', name: 'Alibaba', top: '#ffa04d', base: '#ff6a00', side: '#b84700', ink: '#fff' },
 ];
+
+/** Reads the real logos: a square image fills the tile, a wide one is fitted onto a white tile. */
+async function loadMarketLogos() {
+  for (const m of MARKETS) {
+    const file = ['svg', 'png'].map((ext) => path.join(LOGOS_DIR, `${m.key}.${ext}`)).find((p) => fs.existsSync(p));
+    if (!file) {
+      console.warn(`No logo for ${m.name} in ${path.relative(ROOT, LOGOS_DIR)}, drawing a tile with its name`);
+      continue;
+    }
+    // Rasterised once at a high density so small favicons and SVGs both look crisp on a 148 px tile.
+    // Only transparent margins are cut off; an opaque app icon keeps its own background.
+    const raw = sharp(fs.readFileSync(file), { density: 600 });
+    const img = (await raw.clone().stats()).isOpaque ? raw : raw.trim({ background: { r: 0, g: 0, b: 0, alpha: 0 }, threshold: 1 });
+    const { info } = await img.clone().toBuffer({ resolveWithObject: true });
+    const square = Math.abs(info.width / info.height - 1) < 0.15;
+    const png = await img.resize(square ? 256 : 400, square ? 256 : 200, { fit: 'inside', withoutEnlargement: false }).png().toBuffer();
+    m.logo = `data:image/png;base64,${png.toString('base64')}`;
+    m.square = square;
+  }
+}
 
 const DEFS = `<defs>
   ${MARKETS.map((m, i) => `<linearGradient id="mp${i}" x1="0" y1="0" x2="0.35" y2="1"><stop offset="0" stop-color="${m.top}"/><stop offset="1" stop-color="${m.base}"/></linearGradient>`).join('')}
@@ -109,7 +134,7 @@ function tile(cx, cy, size, logo, stroke = 6) {
   <rect x="${f(x)}" y="${f(y)}" width="${f(size)}" height="${f(size)}" rx="${f(r)}" fill="none" stroke="${INK}" stroke-width="${stroke}"/>`;
 }
 
-/** A thick glossy 3D tile with a marketplace name, centred at (cx, cy). */
+/** A thick glossy 3D tile with the marketplace's logo (or its name when there is no logo), centred at (cx, cy). */
 function marketTile(cx, cy, size, index, fontSize, rot = 0) {
   const m = MARKETS[index];
   const k = size / RING.tile;
@@ -118,13 +143,33 @@ function marketTile(cx, cy, size, index, fontSize, rot = 0) {
   const depth = size * 0.11;
   const sw = 4 * k;
   const fs = f(fontSize * k);
+  const clip = `mt${index}`;
+  let face;
+  if (m.logo && m.square) {
+    // The icon's own rounded corners are transparent: the tile colour shows there instead of a gap.
+    face = `<clipPath id="${clip}"><rect x="${f(-half)}" y="${f(-half)}" width="${f(size)}" height="${f(size)}" rx="${f(r)}"/></clipPath>
+    <rect x="${f(-half)}" y="${f(-half)}" width="${f(size)}" height="${f(size)}" rx="${f(r)}" fill="${m.base}"/>
+    <image href="${m.logo}" x="${f(-half)}" y="${f(-half)}" width="${f(size)}" height="${f(size)}" clip-path="url(#${clip})" preserveAspectRatio="xMidYMid slice"/>`;
+  } else if (m.logo) {
+    const pad = size * 0.1;
+    face = `<rect x="${f(-half)}" y="${f(-half)}" width="${f(size)}" height="${f(size)}" rx="${f(r)}" fill="#fff"/>
+    <image href="${m.logo}" x="${f(-half + pad)}" y="${f(-half + pad)}" width="${f(size - 2 * pad)}" height="${f(size - 2 * pad)}" preserveAspectRatio="xMidYMid meet"/>`;
+  } else {
+    face = `<rect x="${f(-half)}" y="${f(-half)}" width="${f(size)}" height="${f(size)}" rx="${f(r)}" fill="url(#mp${index})"/>
+    ${text(m.name, 1.5 * k, size * 0.13 + 2 * k, fs, '#000', 'text-anchor="middle" opacity="0.3"')}
+    ${text(m.name, 0, size * 0.13, fs, m.ink, 'text-anchor="middle"')}`;
+  }
   return `<g transform="translate(${f(cx)} ${f(cy)}) rotate(${f(rot)})">
     <rect x="${f(-half)}" y="${f(-half + depth)}" width="${f(size)}" height="${f(size)}" rx="${f(r)}" fill="${m.side}" stroke="${INK}" stroke-width="${f(sw)}"/>
-    <rect x="${f(-half)}" y="${f(-half)}" width="${f(size)}" height="${f(size)}" rx="${f(r)}" fill="url(#mp${index})" stroke="${INK}" stroke-width="${f(sw)}"/>
-    <ellipse cx="${f(-size * 0.16)}" cy="${f(-size * 0.27)}" rx="${f(size * 0.27)}" ry="${f(size * 0.09)}" transform="rotate(-18 ${f(-size * 0.16)} ${f(-size * 0.27)})" fill="#fff" opacity="0.38"/>
-    ${text(m.name, 1.5 * k, size * 0.13 + 2 * k, fs, '#000', 'text-anchor="middle" opacity="0.3"')}
-    ${text(m.name, 0, size * 0.13, fs, m.ink, 'text-anchor="middle"')}
+    ${face}
+    <ellipse cx="${f(-size * 0.16)}" cy="${f(-size * 0.27)}" rx="${f(size * 0.27)}" ry="${f(size * 0.09)}" transform="rotate(-18 ${f(-size * 0.16)} ${f(-size * 0.27)})" fill="#fff" opacity="0.3"/>
+    <rect x="${f(-half)}" y="${f(-half)}" width="${f(size)}" height="${f(size)}" rx="${f(r)}" fill="none" stroke="${INK}" stroke-width="${f(sw)}"/>
   </g>`;
+}
+
+/** Text with a thick dark outline, readable over any video. */
+function outlined(str, x, y, size, fill, extra = '') {
+  return text(str, x, y, size, fill, `stroke="${INK}" stroke-width="${f(size * 0.2)}" stroke-linejoin="round" paint-order="stroke" ${extra}`);
 }
 
 /** Cartoon hand pointing up, the fingertip at (0,0). */
@@ -272,28 +317,19 @@ async function frame(t, logo, fontSizes) {
   const domainW30 = await textWidth('msavdo.shop', 30);
   const T = t - STORY_AT; // story time after the marketplace intro
 
-  // ----- the window -----
-  const winIn = outBack(prog(t, 0, 0.5), 1.6);
-  // While leaving, the window shrinks and flies into the badge in the corner (a little squash first).
+  // ----- the whole scene (no window, no background) -----
+  // At the end everything shrinks and flies into the badge in the corner (a little squash first).
   const outK = inOutCubic(prog(T, 7.6, 8.05));
   const squash = 1 + 0.05 * Math.sin(Math.PI * prog(T, 7.42, 7.62));
-  const winScale = winIn * lerp(1, 0.1, outK) * squash;
-  const winOpacity = clamp(t / 0.12) * (1 - prog(T, 7.85, 8.05));
+  const sceneScale = lerp(1, 0.1, outK) * squash;
+  const sceneOpacity = 1 - prog(T, 7.85, 8.05);
   const flyX = lerp(0, BADGE.x + 34 - WIN_CX, outK);
   const flyY = lerp(0, BADGE.y + BADGE.h / 2 - WIN_CY, outK);
 
-  if (winOpacity > 0.003 && winScale > 0.03) {
-    const g = [];
-    g.push(`<rect x="${WIN.x + 8}" y="${WIN.y + 11}" width="${WIN.w}" height="${WIN.h}" rx="${WIN.r}" fill="${INK}"/>`);
-    g.push(`<clipPath id="win"><rect x="${WIN.x}" y="${WIN.y}" width="${WIN.w}" height="${WIN.h}" rx="${WIN.r}"/></clipPath>`);
+  if (sceneOpacity > 0.003 && sceneScale > 0.03) {
     const inner = [];
-    inner.push(`<rect x="${WIN.x}" y="${WIN.y}" width="${WIN.w}" height="${WIN.h}" fill="#fffdf6"/>`);
-    // soft dots on the body background
-    for (let i = 0; i < 6; i += 1) {
-      for (let j = 0; j < 4; j += 1) inner.push(`<circle cx="${WIN.x + 40 + i * 100}" cy="${BODY_TOP + 40 + j * 80}" r="4" fill="${YELLOW}" opacity="0.35"/>`);
-    }
 
-    // ----- scene: the logo comes out of the merge, then moves to the header -----
+    // ----- the logo comes out of the merge, then moves to the top-left corner -----
     const tileIn = pop(t, 1.62, 0.5);
     const tileRot = lerp(-35, 0, outCubic(prog(t, 1.62, 2.12)));
     const toHead = inOutCubic(prog(T, 1.5, 2.0));
@@ -303,71 +339,67 @@ async function frame(t, logo, fontSizes) {
     const tileCy = lerp(TILE_BIG.cy, TILE_HEAD.cy, toHead) + bob;
     const tileSize = lerp(TILE_BIG.size, TILE_HEAD.size, toHead) * tileIn * (1 - 0.1 * press1);
     const domainIn = outBack(prog(t, 1.95, 2.32));
-    const domSize = lerp(46, 30, toHead);
-    const domCx = lerp(360, TILE_HEAD.cx + 38 + domainW30 / 2, toHead);
+    const domSize = lerp(46, 32, toHead);
+    const domCx = lerp(360, TILE_HEAD.cx + 42 + domainW30 / 2, toHead);
     const domY = lerp(498, TILE_HEAD.cy + 11, toHead) + (1 - domainIn) * 30;
 
-    // ----- yellow wave and the final message (body only) -----
-    const wave = outCubic(prog(T, 5.25, 5.85));
     const tap3 = { x: PRODUCTS[1].cx, y: PRODUCTS[1].cy - 4 };
-
-    // header
-    inner.push(`<rect x="${WIN.x}" y="${WIN.y}" width="${WIN.w}" height="${HEADER_H}" fill="${YELLOW}"/>`);
-    inner.push(`<line x1="${WIN.x}" y1="${BODY_TOP}" x2="${WIN.x + WIN.w}" y2="${BODY_TOP}" stroke="${INK}" stroke-width="5"/>`);
-    for (let i = 0; i < 3; i += 1) inner.push(`<circle cx="${WIN.x + WIN.w - 110 + i * 34}" cy="${WIN.y + HEADER_H / 2}" r="10" fill="#fff" stroke="${INK}" stroke-width="4"/>`);
+    // After the pick the search field and the products leave, and the message pops up in their place.
+    const leave = inCubic(prog(T, 5.3, 5.62));
 
     // marketplace carousel → merge
     inner.push(marketIntro(t, fontSizes));
 
     // search field
-    const searchIn = outBack(prog(T, 1.75, 2.25), 1.4);
-    if (searchIn > 0) {
+    const searchIn = outBack(prog(T, 1.75, 2.25), 1.4) * (1 - leave);
+    if (searchIn > 0.01) {
       const w = lerp(SEARCH.h, SEARCH.w, searchIn);
       const x = SEARCH.x + (SEARCH.w - w) / 2;
-      inner.push(`<rect x="${f(x + 4)}" y="${SEARCH.y + 7}" width="${f(w)}" height="${SEARCH.h}" rx="${SEARCH.h / 2}" fill="${INK}"/>`);
-      inner.push(`<rect x="${f(x)}" y="${SEARCH.y}" width="${f(w)}" height="${SEARCH.h}" rx="${SEARCH.h / 2}" fill="#fff" stroke="${INK}" stroke-width="5"/>`);
+      const sy = SEARCH.y - 24 * leave;
+      const g = [];
+      g.push(`<rect x="${f(x + 4)}" y="${f(sy + 7)}" width="${f(w)}" height="${SEARCH.h}" rx="${SEARCH.h / 2}" fill="${INK}"/>`);
+      g.push(`<rect x="${f(x)}" y="${f(sy)}" width="${f(w)}" height="${SEARCH.h}" rx="${SEARCH.h / 2}" fill="#fff" stroke="${INK}" stroke-width="5"/>`);
       const contentK = prog(searchIn, 0.7, 1);
       if (contentK > 0) {
-        inner.push(`<g opacity="${f(contentK)}"><circle cx="${SEARCH.x + 42}" cy="${SEARCH.y + 35}" r="12" fill="none" stroke="${INK}" stroke-width="5"/><path d="M ${SEARCH.x + 51} ${SEARCH.y + 44} l 10 10" stroke="${INK}" stroke-width="6" stroke-linecap="round"/></g>`);
+        g.push(`<g opacity="${f(contentK)}"><circle cx="${SEARCH.x + 42}" cy="${f(sy + 35)}" r="12" fill="none" stroke="${INK}" stroke-width="5"/><path d="M ${SEARCH.x + 51} ${f(sy + 44)} l 10 10" stroke="${INK}" stroke-width="6" stroke-linecap="round"/></g>`);
         const typed = Math.floor(clamp((T - 2.3) / 0.11, 0, PROMPT.length));
         const str = PROMPT.slice(0, typed);
         const tx = SEARCH.x + 76;
-        if (str) inner.push(text(str, tx, SEARCH.y + 50, 34, INK));
+        if (str) g.push(text(str, tx, sy + 50, 34, INK));
         const caretX = tx + (str ? await textWidth(str, 34) : 0) + 6;
         const caretOn = typed < PROMPT.length ? true : Math.floor(t * 3) % 2 === 0;
-        if (caretOn && T < 5.3) inner.push(`<rect x="${f(caretX)}" y="${SEARCH.y + 20}" width="4" height="38" rx="2" fill="${INK}"/>`);
+        if (caretOn && T < 5.3) g.push(`<rect x="${f(caretX)}" y="${f(sy + 20)}" width="4" height="38" rx="2" fill="${INK}"/>`);
         const pressBtn = Math.sin(Math.PI * prog(T, 3.42, 3.66));
         const btnR = 27 * (1 - 0.15 * pressBtn) * contentK;
-        inner.push(`<circle cx="${SEARCH_BTN.cx}" cy="${SEARCH_BTN.cy}" r="${f(btnR)}" fill="${YELLOW}" stroke="${INK}" stroke-width="4"/>`);
-        inner.push(`<path d="M ${SEARCH_BTN.cx - 9} ${SEARCH_BTN.cy} h 16 m -7 -8 l 8 8 l -8 8" fill="none" stroke="${INK}" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="${f(contentK)}"/>`);
+        const by = SEARCH_BTN.cy - 24 * leave;
+        g.push(`<circle cx="${SEARCH_BTN.cx}" cy="${f(by)}" r="${f(btnR)}" fill="${YELLOW}" stroke="${INK}" stroke-width="4"/>`);
+        g.push(`<path d="M ${SEARCH_BTN.cx - 9} ${f(by)} h 16 m -7 -8 l 8 8 l -8 8" fill="none" stroke="${INK}" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity="${f(contentK)}"/>`);
       }
+      inner.push(`<g opacity="${f(1 - leave)}">${g.join('')}</g>`);
     }
 
-    // floating 3D products
+    // floating 3D products; after the pick they shrink away
     const tapProduct = prog(T, 4.95, 5.3);
     PRODUCTS.forEach((_, i) => {
-      inner.push(product(i, t, pop(T, 3.72 + i * 0.16, 0.45), i === 1 ? tapProduct : 0, i === 1 ? prog(T, 5.0, 5.3) : 0));
+      const k = pop(T, 3.72 + i * 0.16, 0.45) * (1 - leave);
+      inner.push(product(i, t, k, i === 1 ? tapProduct : 0, i === 1 ? prog(T, 5.0, 5.3) * (1 - leave) : 0));
     });
 
-    // logo before it reaches the header sits over the body; in the header it's part of it
+    // our logo and the domain (yellow with a dark outline, readable over any video)
     if (tileSize > 2) {
       inner.push(`<g transform="rotate(${f(tileRot)} ${f(tileCx)} ${f(tileCy)})">${tile(tileCx, tileCy, tileSize, logo, lerp(6, 4, toHead))}</g>`);
     }
     inner.push(mergeBurst(t));
     if (domainIn > 0) {
-      inner.push(`<g opacity="${f(clamp(domainIn))}">${text('msavdo.shop', domCx, domY, f(domSize), INK, 'text-anchor="middle"')}</g>`);
+      inner.push(`<g opacity="${f(clamp(domainIn))}">${outlined('msavdo.shop', domCx, domY, f(domSize), YELLOW, 'text-anchor="middle"')}</g>`);
     }
 
-    // wave + message
-    if (wave > 0) {
-      const r = lerp(0, 760, wave);
-      inner.push(`<clipPath id="body"><rect x="${WIN.x}" y="${BODY_TOP + 2.5}" width="${WIN.w}" height="${WIN.h - HEADER_H}"/></clipPath>`);
-      inner.push(`<g clip-path="url(#body)"><circle cx="${tap3.x}" cy="${tap3.y}" r="${f(r)}" fill="${YELLOW}"/>
-        <circle cx="${tap3.x}" cy="${tap3.y}" r="${f(r * 0.8)}" fill="#f7d061" opacity="${f(1 - wave)}"/></g>`);
+    // the message, word by word, with sparkles
+    if (T > 5.4) {
       const words1 = ['Заказывайте', 'товары'];
       const words2 = ['из', 'Китая', 'легко!'];
-      const size = 50;
-      const gap = 20;
+      const size = 52;
+      const gap = 18;
       const lay = async (words, y, start) => {
         const widths = await Promise.all(words.map((w) => textWidth(w, size)));
         const total = widths.reduce((a, b) => a + b, 0) + gap * (words.length - 1);
@@ -376,33 +408,30 @@ async function frame(t, logo, fontSizes) {
           const k = pop(T, start + i * 0.12, 0.4);
           const cx = x + widths[i] / 2;
           if (k > 0) {
-            const highlight = word === 'легко!';
-            const body = highlight
-              ? `<rect x="${f(x - 8)}" y="${y - 46}" width="${f(widths[i] + 16)}" height="62" rx="16" fill="${INK}" transform="rotate(-3 ${f(cx)} ${y - 15})"/>${text(word, cx, y, size, YELLOW, 'text-anchor="middle"')}`
-              : text(word, cx, y, size, INK, 'text-anchor="middle"');
+            const tilt = `rotate(-4 ${f(cx)} ${y - 16})`;
+            const body = word === 'легко!'
+              ? `<rect x="${f(x - 12)}" y="${y - 50}" width="${f(widths[i] + 24)}" height="68" rx="18" fill="${YELLOW}" stroke="${INK}" stroke-width="5" transform="${tilt}"/>${text(word, cx, y, size, INK, `text-anchor="middle" transform="${tilt}"`)}`
+              : outlined(word, cx, y, size, '#fff', 'text-anchor="middle"');
             inner.push(`<g transform="translate(${f(cx)} ${y - 18}) scale(${f(k)}) translate(${f(-cx)} ${-(y - 18)})">${body}</g>`);
           }
           x += widths[i] + gap;
         });
       };
       await lay(words1, 364, 5.62);
-      await lay(words2, 440, 5.88);
+      await lay(words2, 444, 5.88);
       const pill = pop(T, 6.35, 0.45);
       if (pill > 0) {
         const pw = (await textWidth('msavdo.shop', 32)) + 64;
-        inner.push(`<g transform="translate(360 505) scale(${f(pill)})"><rect x="${f(-pw / 2 + 4)}" y="-27" width="${f(pw)}" height="58" rx="29" fill="#fff"/><rect x="${f(-pw / 2)}" y="-31" width="${f(pw)}" height="58" rx="29" fill="${INK}"/>${text('msavdo.shop', 0, 10, 32, '#fff', 'text-anchor="middle"')}</g>`);
+        inner.push(`<g transform="translate(360 512) scale(${f(pill)})"><rect x="${f(-pw / 2 + 4)}" y="-25" width="${f(pw)}" height="58" rx="29" fill="${YELLOW}" stroke="${INK}" stroke-width="4"/><rect x="${f(-pw / 2)}" y="-31" width="${f(pw)}" height="58" rx="29" fill="${INK}"/>${text('msavdo.shop', 0, 10, 32, '#fff', 'text-anchor="middle"')}</g>`);
       }
       const twinkle = prog(T, 6.0, 6.4);
       if (twinkle > 0) {
-        [[118, 300, 16, 0], [604, 318, 13, 0.7], [132, 520, 12, 1.3], [596, 500, 18, 2.1]].forEach(([x, y, s, ph]) => {
+        [[112, 284, 16, 0], [610, 290, 13, 0.7], [118, 548, 12, 1.3], [604, 536, 18, 2.1]].forEach(([x, y, s, ph]) => {
           const k = outBack(twinkle) * (0.8 + 0.2 * Math.sin(t * 7 + ph));
-          inner.push(sparkle(x, y, s * k, t * 90 + ph * 40));
+          inner.push(sparkle(x, y, s * k, t * 90 + ph * 40, ph > 1 ? YELLOW : '#fff'));
         });
       }
     }
-
-    g.push(`<g clip-path="url(#win)">${inner.join('\n')}</g>`);
-    g.push(`<rect x="${WIN.x}" y="${WIN.y}" width="${WIN.w}" height="${WIN.h}" rx="${WIN.r}" fill="none" stroke="${INK}" stroke-width="6"/>`);
 
     // the finger (story time)
     const handParts = [];
@@ -434,8 +463,8 @@ async function frame(t, logo, fontSizes) {
     }
     const rip = [ripple(TILE_BIG.cx, TILE_BIG.cy, prog(T, 1.2, 1.7)), ripple(SEARCH_BTN.cx, SEARCH_BTN.cy, prog(T, 3.5, 3.95)), ripple(tap3.x, tap3.y, prog(T, 5.02, 5.5))];
 
-    const tf = `translate(${f(WIN_CX + flyX)} ${f(WIN_CY + flyY)}) scale(${f(winScale)}) translate(${-WIN_CX} ${-WIN_CY})`;
-    parts.push(`<g opacity="${f(winOpacity)}" transform="${tf}">${g.join('\n')}${rip.join('')}${handParts.join('')}</g>`);
+    const tf = `translate(${f(WIN_CX + flyX)} ${f(WIN_CY + flyY)}) scale(${f(sceneScale)}) translate(${-WIN_CX} ${-WIN_CY})`;
+    parts.push(`<g opacity="${f(sceneOpacity)}" transform="${tf}">${inner.join('\n')}${rip.join('')}${handParts.join('')}</g>`);
   }
 
   // ----- the badge that stays -----
@@ -457,6 +486,7 @@ async function frame(t, logo, fontSizes) {
 
 async function main() {
   const only = process.argv.slice(2).map(Number).filter((n) => Number.isFinite(n));
+  await loadMarketLogos();
   const logoPng = await sharp(path.join(ROOT, 'public', 'android-chrome-512x512.png')).resize(192, 192).png().toBuffer();
   const logo = `data:image/png;base64,${logoPng.toString('base64')}`;
   // Marketplace names fit inside their tiles: at most 34 px, narrower names are not stretched.
