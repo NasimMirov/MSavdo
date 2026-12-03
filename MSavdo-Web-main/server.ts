@@ -23,7 +23,9 @@ import { importVariantInstructions } from './src/utils/importAiPrompt.js';
 import { calculatePromotions } from './src/utils/promotions.js';
 import { shuffleVideoItems } from './src/utils/videoShuffle.js';
 import { isMirrorableVideoUrl, LITE_VIDEO_VERSION, liteVideoFfmpegArgs, needsLiteVideo, nextVideoMirrorAttemptAt, videoLiteKey, videoMirrorKey, videoMirrorPublicUrl } from './src/utils/videoMirror.js';
-import { parseReelProbe, reelFfmpegArgs, reelProblem } from './src/utils/instagramReel.js';
+import { parseReelProbe, REEL_MAX_SECONDS, REEL_MIN_SECONDS, reelFfmpegArgs, reelProblem } from './src/utils/instagramReel.js';
+import { defaultTiktokCaption, isTiktokPrivacyLevel, nextTiktokSlot, normalizeTiktokSchedule, planTiktokQueue, tiktokChunkPlan, trimTiktokCaption } from './src/utils/tiktokPost.js';
+import type { TiktokChunkPlan, TiktokPrivacyLevel, TiktokSchedule } from './src/utils/tiktokPost.js';
 import type { Promotion } from './src/utils/promotions.js';
 import { requestTokenPlanChat, requestTokenPlanSuggestion } from './src/utils/tokenPlan.js';
 import { proofreadDescriptionSegments } from './src/utils/descriptionProofread.js';
@@ -7027,26 +7029,35 @@ async function waitForReelContainer(containerId: string, token: string): Promise
   throw new Error('Instagram не обработал ролик за 10 минут. Опубликуйте снова позже.');
 }
 
+/** Makes the vertical 9:16 clip from the R2 copy of a product video. The caller deletes the temporary file. */
+async function renderReelFile(sourceUrl: string, maxSeconds = REEL_MAX_SECONDS): Promise<{ token: string; file: string; size: number }> {
+  const mirror = db.prepare("SELECT object_key FROM video_mirrors WHERE source_url = ? AND status = 'done'").get(sourceUrl) as { object_key: string } | undefined;
+  if (!mirror) throw new Error('Копия видео в хранилище ещё не готова.');
+  // The original copy, not the light 360p one: the clip should look sharp.
+  const input = videoMirrorPublicUrl(VIDEO_CDN_BASE_URL, mirror.object_key);
+  const info = parseReelProbe(JSON.parse(await runMediaTool('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', input], 60_000)));
+  const problem = reelProblem(info);
+  if (problem) throw new Error(problem);
+  const token = crypto.randomBytes(24).toString('hex');
+  const file = path.join(reelTempDir, `${token}.mp4`);
+  try {
+    await runMediaTool('ffmpeg', reelFfmpegArgs(input, file, info, maxSeconds), 20 * 60_000);
+    return { token, file, size: (await fs.promises.stat(file)).size };
+  } catch (error) {
+    await fs.promises.rm(file, { force: true });
+    throw error;
+  }
+}
+
 async function publishInstagramReel(row: InstagramReelRow): Promise<void> {
   const product = reelCaptionProduct(row.product_id);
   if (!product) throw new Error('Товар не активен или удалён.');
   const userId = getSetting('instagram_user_id', '').trim();
   if (!userId) throw new Error('Не указан Instagram professional account ID.');
   const token = readInstagramToken();
-  const mirror = db.prepare("SELECT object_key FROM video_mirrors WHERE source_url = ? AND status = 'done'").get(row.source_url) as { object_key: string } | undefined;
-  if (!mirror) throw new Error('Копия видео в хранилище ещё не готова.');
-
-  // The original copy, not the light 360p one: the Reel should look sharp.
-  const input = videoMirrorPublicUrl(VIDEO_CDN_BASE_URL, mirror.object_key);
-  const info = parseReelProbe(JSON.parse(await runMediaTool('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', input], 60_000)));
-  const problem = reelProblem(info);
-  if (problem) throw new Error(problem);
-
-  const fileToken = crypto.randomBytes(24).toString('hex');
-  const file = path.join(reelTempDir, `${fileToken}.mp4`);
+  const { token: fileToken, file, size } = await renderReelFile(row.source_url);
   try {
-    await runMediaTool('ffmpeg', reelFfmpegArgs(input, file, info), 20 * 60_000);
-    if ((await fs.promises.stat(file)).size > 300 * 1024 * 1024) throw new Error('Ролик получился больше 300 МБ, Instagram его не примет.');
+    if (size > 300 * 1024 * 1024) throw new Error('Ролик получился больше 300 МБ, Instagram его не примет.');
     servedReelFiles.set(fileToken, file);
     db.prepare("UPDATE instagram_reel_posts SET status = 'processing', updated_at = ? WHERE id = ?").run(Date.now(), row.id);
 
@@ -7150,6 +7161,10 @@ app.get('/api/admin/instagram/reels', requireAdmin, (_req, res) => {
   const reels = new Map((db.prepare('SELECT source_url, status, permalink, error, updated_at FROM instagram_reel_posts').all() as Array<{
     source_url: string; status: string; permalink: string | null; error: string | null; updated_at: number;
   }>).map((reel) => [reel.source_url, reel]));
+  const tiktokPosts = new Map((db.prepare(`
+    SELECT source_url, status, post_id, error, updated_at FROM tiktok_posts WHERE id IN (SELECT MAX(id) FROM tiktok_posts GROUP BY source_url)
+  `).all() as Array<{ source_url: string; status: string; post_id: string | null; error: string | null; updated_at: number }>)
+    .map((post) => [post.source_url, post]));
   const items: Array<Record<string, unknown>> = [];
   for (const product of products) {
     const sources = normalizeVideoUrls(product.video_urls, product.youtube_url || product.video_url || '');
@@ -7166,6 +7181,10 @@ app.get('/api/admin/instagram/reels', requireAdmin, (_req, res) => {
         video_count: sources.length,
         preview_url: previewUrl,
         reel: reel ? { status: reel.status, permalink: reel.permalink, error: reel.error, updated_at: reel.updated_at } : null,
+        tiktok: (() => {
+          const post = tiktokPosts.get(src);
+          return post ? { status: post.status, error: post.error, link: tiktokPostLink(post.post_id), updated_at: post.updated_at } : null;
+        })(),
       });
     });
   }
@@ -7208,6 +7227,627 @@ app.post('/api/admin/instagram/reels', requireAdmin, (req, res) => {
 });
 
 if (isVideoMirrorEnabled) setInterval(() => { void processReelQueue(); }, 15_000);
+
+// --- TikTok: Direct Post of product videos through a queue that keeps within TikTok's limits ---
+// The admin approves every video in the form TikTok requires (privacy, interactions, disclosure, consent);
+// the server then posts them one at a time in the posting hours, never more often than the schedule allows.
+db.exec(`CREATE TABLE IF NOT EXISTS tiktok_posts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  product_id INTEGER NOT NULL,
+  source_url TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'queued',
+  caption TEXT NOT NULL,
+  privacy_level TEXT NOT NULL,
+  disable_comment INTEGER NOT NULL DEFAULT 0,
+  disable_duet INTEGER NOT NULL DEFAULT 0,
+  disable_stitch INTEGER NOT NULL DEFAULT 0,
+  brand_organic INTEGER NOT NULL DEFAULT 0,
+  brand_content INTEGER NOT NULL DEFAULT 0,
+  publish_id TEXT,
+  post_id TEXT,
+  error TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  queued_at INTEGER NOT NULL DEFAULT 0,
+  posted_at INTEGER,
+  updated_at INTEGER NOT NULL DEFAULT 0
+)`);
+db.exec('CREATE INDEX IF NOT EXISTS idx_tiktok_posts_status ON tiktok_posts(status, queued_at)');
+db.exec('CREATE INDEX IF NOT EXISTS idx_tiktok_posts_source ON tiktok_posts(source_url)');
+
+type TiktokPostRow = {
+  id: number; product_id: number; source_url: string; caption: string; privacy_level: string;
+  disable_comment: number; disable_duet: number; disable_stitch: number; brand_organic: number; brand_content: number;
+  attempts: number;
+};
+
+type TiktokCreatorInfo = {
+  nickname: string;
+  username: string;
+  avatar: string;
+  privacy_level_options: TiktokPrivacyLevel[];
+  comment_disabled: boolean;
+  duet_disabled: boolean;
+  stitch_disabled: boolean;
+  max_video_post_duration_sec: number;
+};
+
+const tiktokApiBase = 'https://open.tiktokapis.com';
+const tiktokRedirectUri = `${reelPublicBaseUrl}/api/tiktok/callback`;
+const tiktokSiteUrl = (process.env.PUBLIC_SITE_URL || 'https://msavdo.shop').replace(/\/+$/, '');
+const tiktokActiveStatuses = ['queued', 'rendering', 'uploading', 'processing'];
+/** One-time `state` values of started TikTok logins → when they expire. */
+const tiktokOAuthStates = new Map<string, number>();
+let tiktokWorkerRunning = false;
+let tiktokBlockedUntil = 0;
+let tiktokBlockReason = '';
+let tiktokRefreshPromise: Promise<string> | null = null;
+
+class TiktokApiError extends Error {
+  constructor(message: string, readonly code: string) { super(message); }
+}
+
+const tiktokErrorTexts: Record<string, string> = {
+  spam_risk_too_many_posts: 'TikTok: на сегодня достигнут лимит публикаций для аккаунта. Очередь продолжится позже.',
+  spam_risk_user_banned_from_posting: 'TikTok запретил этому аккаунту публиковать. Очередь остановлена.',
+  spam_risk_too_many_pending_share: 'В TikTok скопилось много необработанных загрузок. Очередь продолжится позже.',
+  reached_active_user_cap: 'TikTok: достигнут дневной лимит пользователей приложения. Очередь продолжится позже.',
+  unaudited_client_can_only_post_to_private_accounts: 'Приложение ещё не прошло проверку TikTok: пока можно публиковать только в закрытый аккаунт с доступом «Только я».',
+  privacy_level_option_mismatch: 'Выбранный доступ больше недоступен для аккаунта. Поставьте видео в очередь заново.',
+  access_token_invalid: 'Доступ к TikTok истёк или отозван. Подключите TikTok заново.',
+  invalid_grant: 'Доступ к TikTok истёк или отозван. Подключите TikTok заново.',
+  scope_not_authorized: 'TikTok не дал разрешение на публикацию (video.publish). Подключите TikTok заново.',
+  rate_limit_exceeded: 'TikTok просит отправлять запросы реже. Повтор через пару минут.',
+};
+
+const tiktokFailReasons: Record<string, string> = {
+  file_format_check_failed: 'TikTok не принял формат файла.',
+  duration_check_failed: 'TikTok не принял длительность видео.',
+  frame_rate_check_failed: 'TikTok не принял частоту кадров.',
+  picture_size_check_failed: 'TikTok не принял размер картинки.',
+  publish_cancelled: 'Публикация отменена в TikTok.',
+  auth_removed: 'Доступ приложения к аккаунту отозван.',
+  spam_risk_too_many_posts: 'TikTok: превышен дневной лимит публикаций.',
+  spam_risk_user_banned_from_posting: 'TikTok запретил аккаунту публиковать.',
+  spam_risk_text: 'TikTok посчитал подпись спамом. Измените текст.',
+  spam_risk: 'TikTok посчитал публикацию спамом.',
+  internal: 'Внутренняя ошибка TikTok. Можно поставить видео снова.',
+};
+
+function decryptStoredSecret(stored: string, failMessage: string): string {
+  try {
+    const [version, iv, tag, data] = stored.split('.');
+    if (version !== 'v1' || !iv || !tag || !data) throw new Error('Invalid encrypted value');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', tokenPlanEncryptionKey(), Buffer.from(iv, 'base64url'));
+    decipher.setAuthTag(Buffer.from(tag, 'base64url'));
+    return Buffer.concat([decipher.update(Buffer.from(data, 'base64url')), decipher.final()]).toString('utf8');
+  } catch {
+    throw new Error(failMessage);
+  }
+}
+
+function readTiktokSecret(key: string, missingMessage: string): string {
+  const stored = getSetting(key, '');
+  if (!stored) throw new Error(missingMessage);
+  return decryptStoredSecret(stored, 'Не удалось прочитать ключи TikTok. Сохраните их и подключите TikTok заново.');
+}
+
+const tiktokConfigured = () => Boolean(getSetting('tiktok_client_key', '').trim() && getSetting('tiktok_client_secret_encrypted', ''));
+const tiktokConnected = () => Boolean(getSetting('tiktok_refresh_token_encrypted', ''));
+
+function tiktokSchedule(): TiktokSchedule {
+  const value = (key: string) => {
+    const stored = getSetting(key, '');
+    return stored === '' ? undefined : stored;
+  };
+  return normalizeTiktokSchedule({
+    intervalMinutes: value('tiktok_interval_min'),
+    dailyCap: value('tiktok_daily_cap'),
+    startHour: value('tiktok_window_start'),
+    endHour: value('tiktok_window_end'),
+  });
+}
+
+/** Start times of posts in the last 24 hours (TikTok counts every started upload). */
+function tiktokRecentPosts(now = Date.now()): number[] {
+  return (db.prepare('SELECT posted_at FROM tiktok_posts WHERE posted_at IS NOT NULL AND posted_at > ?').all(now - 24 * 60 * 60 * 1000) as Array<{ posted_at: number }>)
+    .map((row) => Number(row.posted_at));
+}
+
+async function tiktokFetch(pathname: string, options: { method?: 'GET' | 'POST'; token?: string; json?: unknown; form?: Record<string, string> } = {}): Promise<Record<string, any>> {
+  const headers: Record<string, string> = {};
+  let body: string | undefined;
+  if (options.token) headers.Authorization = `Bearer ${options.token}`;
+  if (options.form) {
+    headers['Content-Type'] = 'application/x-www-form-urlencoded';
+    body = new URLSearchParams(options.form).toString();
+  } else if (options.json !== undefined) {
+    headers['Content-Type'] = 'application/json; charset=UTF-8';
+    if (options.json !== null) body = JSON.stringify(options.json);
+  }
+  const response = await fetch(`${tiktokApiBase}${pathname}`, {
+    method: options.method || 'POST', headers, body, signal: AbortSignal.timeout(30_000),
+  });
+  const payload = await response.json().catch(() => ({})) as Record<string, any>;
+  // Content Posting answers carry { error: { code, message } } with code "ok" on success;
+  // the OAuth endpoints answer { error: "invalid_grant", error_description } on failure.
+  let code = '';
+  let message = '';
+  if (typeof payload.error === 'string' && payload.error) {
+    code = payload.error;
+    message = String(payload.error_description || payload.error);
+  } else if (payload.error && typeof payload.error === 'object' && payload.error.code && payload.error.code !== 'ok') {
+    code = String(payload.error.code);
+    message = String(payload.error.message || payload.error.code);
+  }
+  if (!code && !response.ok) {
+    code = `http_${response.status}`;
+    message = `HTTP ${response.status}`;
+  }
+  if (code) throw new TiktokApiError(`${tiktokErrorTexts[code] || `TikTok: ${message}`} (${code})`, code);
+  return payload;
+}
+
+function saveTiktokTokens(payload: Record<string, any>): void {
+  const access = String(payload.access_token || '');
+  if (!access) throw new Error('TikTok не вернул access token.');
+  const now = Date.now();
+  setSetting('tiktok_access_token_encrypted', encryptInstagramToken(access));
+  if (payload.refresh_token) setSetting('tiktok_refresh_token_encrypted', encryptInstagramToken(String(payload.refresh_token)));
+  setSetting('tiktok_token_expires_at', String(now + (Number(payload.expires_in) || 0) * 1000));
+  if (payload.refresh_expires_in) setSetting('tiktok_refresh_expires_at', String(now + Number(payload.refresh_expires_in) * 1000));
+  if (payload.open_id) setSetting('tiktok_open_id', String(payload.open_id));
+  if (payload.scope) setSetting('tiktok_scope', String(payload.scope));
+}
+
+function clearTiktokTokens(): void {
+  for (const key of ['tiktok_access_token_encrypted', 'tiktok_refresh_token_encrypted', 'tiktok_token_expires_at', 'tiktok_refresh_expires_at',
+    'tiktok_open_id', 'tiktok_scope', 'tiktok_nickname', 'tiktok_username', 'tiktok_avatar', 'tiktok_auth_error']) setSetting(key, '');
+}
+
+/** Access token, refreshed when it ends within 5 minutes (TikTok gives 24 hours; the refresh token lasts a year). */
+async function tiktokAccessToken(): Promise<string> {
+  const expiresAt = Number(getSetting('tiktok_token_expires_at', '0')) || 0;
+  if (getSetting('tiktok_access_token_encrypted', '') && expiresAt - Date.now() > 5 * 60_000) {
+    return readTiktokSecret('tiktok_access_token_encrypted', 'Подключите TikTok в админке.');
+  }
+  if (!tiktokRefreshPromise) {
+    tiktokRefreshPromise = (async () => {
+      const payload = await tiktokFetch('/v2/oauth/token/', {
+        form: {
+          client_key: getSetting('tiktok_client_key', '').trim(),
+          client_secret: readTiktokSecret('tiktok_client_secret_encrypted', 'Сохраните Client secret TikTok.'),
+          grant_type: 'refresh_token',
+          refresh_token: readTiktokSecret('tiktok_refresh_token_encrypted', 'Подключите TikTok в админке.'),
+        },
+      });
+      saveTiktokTokens(payload);
+      return String(payload.access_token);
+    })().finally(() => { tiktokRefreshPromise = null; });
+  }
+  return tiktokRefreshPromise;
+}
+
+async function fetchTiktokCreatorInfo(token: string): Promise<TiktokCreatorInfo> {
+  const payload = await tiktokFetch('/v2/post/publish/creator_info/query/', { token, json: null });
+  const data = payload.data && typeof payload.data === 'object' ? payload.data : {};
+  const info: TiktokCreatorInfo = {
+    nickname: String(data.creator_nickname || ''),
+    username: String(data.creator_username || ''),
+    avatar: String(data.creator_avatar_url || ''),
+    privacy_level_options: Array.isArray(data.privacy_level_options) ? data.privacy_level_options.filter(isTiktokPrivacyLevel) : [],
+    comment_disabled: data.comment_disabled === true,
+    duet_disabled: data.duet_disabled === true,
+    stitch_disabled: data.stitch_disabled === true,
+    max_video_post_duration_sec: Number(data.max_video_post_duration_sec) || 60,
+  };
+  if (info.nickname) setSetting('tiktok_nickname', info.nickname);
+  if (info.username) setSetting('tiktok_username', info.username);
+  if (info.avatar) setSetting('tiktok_avatar', info.avatar);
+  return info;
+}
+
+/** Sends the rendered file to TikTok chunk by chunk; each chunk is read from disk only when it is sent. */
+async function uploadTiktokFile(uploadUrl: string, file: string, plan: TiktokChunkPlan): Promise<void> {
+  const handle = await fs.promises.open(file, 'r');
+  try {
+    for (const chunk of plan.chunks) {
+      const length = chunk.end - chunk.start + 1;
+      const buffer = Buffer.alloc(length);
+      await handle.read(buffer, 0, length, chunk.start);
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          const response = await fetch(uploadUrl, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'video/mp4', 'Content-Range': `bytes ${chunk.start}-${chunk.end}/${plan.videoSize}` },
+            body: new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength),
+            signal: AbortSignal.timeout(5 * 60_000),
+          });
+          if (response.ok) break;
+          throw new Error(`TikTok не принял часть файла (HTTP ${response.status}).`);
+        } catch (error) {
+          if (attempt >= 3) throw error;
+          await new Promise((resolve) => setTimeout(resolve, attempt * 5_000));
+        }
+      }
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
+async function publishTiktokPost(row: TiktokPostRow): Promise<void> {
+  if (!reelCaptionProduct(row.product_id)) throw new Error('Товар не активен или удалён.');
+  const token = await tiktokAccessToken();
+  // TikTok asks to check the account right before posting: privacy options and limits can change.
+  const creator = await fetchTiktokCreatorInfo(token);
+  if (!isTiktokPrivacyLevel(row.privacy_level) || !creator.privacy_level_options.includes(row.privacy_level)) {
+    throw new TiktokApiError(tiktokErrorTexts.privacy_level_option_mismatch, 'privacy_level_option_mismatch');
+  }
+  const maxSeconds = Math.max(REEL_MIN_SECONDS, Math.min(REEL_MAX_SECONDS, creator.max_video_post_duration_sec));
+  const rendered = await renderReelFile(row.source_url, maxSeconds);
+  try {
+    const plan = tiktokChunkPlan(rendered.size);
+    db.prepare("UPDATE tiktok_posts SET status = 'uploading', updated_at = ? WHERE id = ?").run(Date.now(), row.id);
+    const init = await tiktokFetch('/v2/post/publish/video/init/', {
+      token,
+      json: {
+        post_info: {
+          title: row.caption,
+          privacy_level: row.privacy_level,
+          disable_comment: creator.comment_disabled || row.disable_comment === 1,
+          disable_duet: creator.duet_disabled || row.disable_duet === 1,
+          disable_stitch: creator.stitch_disabled || row.disable_stitch === 1,
+          brand_content_toggle: row.brand_content === 1,
+          brand_organic_toggle: row.brand_organic === 1,
+        },
+        source_info: { source: 'FILE_UPLOAD', video_size: plan.videoSize, chunk_size: plan.chunkSize, total_chunk_count: plan.totalChunks },
+      },
+    });
+    const publishId = String(init.data?.publish_id || '');
+    const uploadUrl = String(init.data?.upload_url || '');
+    if (!publishId || !uploadUrl) throw new Error('TikTok не вернул адрес для загрузки.');
+    const startedAt = Date.now();
+    db.prepare('UPDATE tiktok_posts SET publish_id = ?, posted_at = ?, updated_at = ? WHERE id = ?').run(publishId, startedAt, startedAt, row.id);
+    await uploadTiktokFile(uploadUrl, rendered.file, plan);
+    db.prepare("UPDATE tiktok_posts SET status = 'processing', error = NULL, updated_at = ? WHERE id = ?").run(Date.now(), row.id);
+  } finally {
+    await fs.promises.rm(rendered.file, { force: true });
+  }
+}
+
+/** Asks TikTok how uploaded videos are doing; TikTok checks and publishes a video within a few minutes. */
+async function checkTiktokProcessing(): Promise<void> {
+  const rows = db.prepare("SELECT id, publish_id, posted_at FROM tiktok_posts WHERE status = 'processing' AND publish_id IS NOT NULL ORDER BY updated_at LIMIT 5")
+    .all() as Array<{ id: number; publish_id: string; posted_at: number | null }>;
+  if (!rows.length) return;
+  const token = await tiktokAccessToken();
+  for (const row of rows) {
+    const payload = await tiktokFetch('/v2/post/publish/status/fetch/', { token, json: { publish_id: row.publish_id } });
+    const data = payload.data && typeof payload.data === 'object' ? payload.data : {};
+    const status = String(data.status || '');
+    const now = Date.now();
+    if (status === 'PUBLISH_COMPLETE') {
+      // TikTok's own spelling of the field.
+      const ids = Array.isArray(data.publicaly_available_post_id) ? data.publicaly_available_post_id : [];
+      db.prepare("UPDATE tiktok_posts SET status = 'published', post_id = ?, error = NULL, updated_at = ? WHERE id = ?")
+        .run(ids.length ? String(ids[0]) : null, now, row.id);
+    } else if (status === 'FAILED') {
+      const reason = String(data.fail_reason || '');
+      db.prepare("UPDATE tiktok_posts SET status = 'failed', error = ?, updated_at = ? WHERE id = ?")
+        .run(`${tiktokFailReasons[reason] || 'TikTok не опубликовал видео.'}${reason ? ` (${reason})` : ''}`, now, row.id);
+    } else if (now - Number(row.posted_at || 0) > 3 * 60 * 60 * 1000) {
+      db.prepare("UPDATE tiktok_posts SET status = 'uncertain', error = ?, updated_at = ? WHERE id = ?")
+        .run('TikTok больше трёх часов не сообщает результат. Проверьте профиль, прежде чем публиковать снова.', now, row.id);
+    } else {
+      db.prepare('UPDATE tiktok_posts SET updated_at = ? WHERE id = ?').run(now, row.id);
+    }
+  }
+}
+
+function tiktokAuthProblem(code: string): boolean {
+  return ['access_token_invalid', 'invalid_grant', 'scope_not_authorized', 'auth_removed'].includes(code);
+}
+
+async function processTiktokQueue(): Promise<void> {
+  if (tiktokWorkerRunning || !tiktokConfigured() || !tiktokConnected() || getSetting('tiktok_auth_error', '')) return;
+  tiktokWorkerRunning = true;
+  try {
+    try {
+      await checkTiktokProcessing();
+    } catch (error) {
+      const code = error instanceof TiktokApiError ? error.code : '';
+      if (tiktokAuthProblem(code)) setSetting('tiktok_auth_error', (error as Error).message.slice(0, 500));
+      console.warn('[TikTok] status', error instanceof Error ? error.message.slice(0, 300) : error);
+      return;
+    }
+    const now = Date.now();
+    if (getSetting('tiktok_paused', '0') === '1' || now < tiktokBlockedUntil) return;
+    // One ffmpeg at a time on the small server, and only with enough free memory.
+    if (reelWorkerRunning || liteVideoRunning || !ffmpegAvailable || availableMemoryMb() < 200) return;
+    if (now < nextTiktokSlot(now, tiktokRecentPosts(now), tiktokSchedule())) return;
+    const row = db.prepare(`
+      SELECT id, product_id, source_url, caption, privacy_level, disable_comment, disable_duet, disable_stitch, brand_organic, brand_content, attempts
+      FROM tiktok_posts WHERE status = 'queued' ORDER BY queued_at, id LIMIT 1
+    `).get() as TiktokPostRow | undefined;
+    if (!row) return;
+    const claim = db.prepare("UPDATE tiktok_posts SET status = 'rendering', error = NULL, attempts = attempts + 1, updated_at = ? WHERE id = ? AND status = 'queued'").run(now, row.id);
+    if (claim.changes !== 1) return;
+    reelWorkerRunning = true;
+    try {
+      await publishTiktokPost(row);
+    } catch (error) {
+      const code = error instanceof TiktokApiError ? error.code : '';
+      const missingTool = (error as NodeJS.ErrnoException)?.code === 'ENOENT';
+      if (missingTool) ffmpegAvailable = false;
+      const message = missingTool ? 'На сервере нет ffmpeg.' : (error instanceof Error ? error.message : String(error));
+      const started = Boolean((db.prepare('SELECT publish_id FROM tiktok_posts WHERE id = ?').get(row.id) as { publish_id: string | null } | undefined)?.publish_id);
+      const waitMs: Record<string, number> = {
+        spam_risk_too_many_posts: 6 * 60 * 60 * 1000,
+        spam_risk_too_many_pending_share: 60 * 60 * 1000,
+        reached_active_user_cap: 6 * 60 * 60 * 1000,
+        rate_limit_exceeded: 2 * 60 * 1000,
+      };
+      let requeue = false;
+      if (waitMs[code] && !started) {
+        tiktokBlockedUntil = Date.now() + waitMs[code];
+        tiktokBlockReason = message;
+        requeue = true;
+      } else if (tiktokAuthProblem(code)) {
+        setSetting('tiktok_auth_error', message.slice(0, 500));
+        requeue = !started;
+      } else if (code === 'spam_risk_user_banned_from_posting') {
+        setSetting('tiktok_paused', '1');
+      } else if (!code && !started && row.attempts < 2 && !missingTool && /fetch failed|timeout|aborted|ECONN|ETIMEDOUT|EAI_AGAIN|exit|killed/i.test(message)) {
+        // Network trouble or a failed render: one more try in 10 minutes.
+        tiktokBlockedUntil = Date.now() + 10 * 60 * 1000;
+        tiktokBlockReason = message;
+        requeue = true;
+      }
+      db.prepare('UPDATE tiktok_posts SET status = ?, error = ?, publish_id = CASE WHEN ? THEN NULL ELSE publish_id END, updated_at = ? WHERE id = ?')
+        .run(requeue ? 'queued' : 'failed', message.slice(0, 1000), requeue ? 1 : 0, Date.now(), row.id);
+      console.warn('[TikTok]', row.product_id, message.slice(0, 300));
+    } finally {
+      reelWorkerRunning = false;
+    }
+  } finally {
+    tiktokWorkerRunning = false;
+  }
+}
+
+// After a restart: a video that was being made goes back to the queue; one already sent to TikTok is checked by status.
+db.prepare("UPDATE tiktok_posts SET status = 'queued', updated_at = ? WHERE status = 'rendering' OR (status = 'uploading' AND publish_id IS NULL)").run(Date.now());
+db.prepare("UPDATE tiktok_posts SET status = 'processing', updated_at = ? WHERE status = 'uploading' AND publish_id IS NOT NULL").run(Date.now());
+
+function tiktokPostLink(postId: string | null): string | null {
+  const username = getSetting('tiktok_username', '').trim();
+  return postId && username ? `https://www.tiktok.com/@${encodeURIComponent(username)}/video/${encodeURIComponent(postId)}` : null;
+}
+
+app.get('/api/admin/tiktok', requireAdmin, (_req, res) => {
+  const now = Date.now();
+  const schedule = tiktokSchedule();
+  const paused = getSetting('tiktok_paused', '0') === '1';
+  const recentPosts = tiktokRecentPosts(now);
+  const queueRows = db.prepare(`
+    SELECT t.id, t.product_id, t.source_url, t.status, t.privacy_level, t.error, t.queued_at, t.updated_at, p.title, p.main_image, p.images
+    FROM tiktok_posts t LEFT JOIN products p ON p.id = t.product_id
+    WHERE t.status IN ('queued', 'rendering', 'uploading', 'processing') ORDER BY CASE WHEN t.status = 'queued' THEN 1 ELSE 0 END, t.queued_at, t.id
+  `).all() as Array<Record<string, any>>;
+  const queuedCount = queueRows.filter((row) => row.status === 'queued').length;
+  const blocked = tiktokBlockedUntil > now ? tiktokBlockedUntil : 0;
+  const plan = paused || !tiktokConnected() ? [] : planTiktokQueue(Math.max(now, blocked), recentPosts, queuedCount + 1, schedule);
+  let planIndex = 0;
+  const recentRows = db.prepare(`
+    SELECT t.id, t.product_id, t.source_url, t.status, t.privacy_level, t.post_id, t.error, t.posted_at, t.updated_at, p.title, p.main_image, p.images
+    FROM tiktok_posts t LEFT JOIN products p ON p.id = t.product_id
+    WHERE t.status IN ('published', 'failed', 'uncertain', 'cancelled') ORDER BY t.updated_at DESC LIMIT 20
+  `).all() as Array<Record<string, any>>;
+  const shape = (row: Record<string, any>) => ({
+    id: row.id,
+    product_id: row.product_id,
+    source_url: row.source_url,
+    status: row.status,
+    privacy_level: row.privacy_level,
+    error: row.error || null,
+    title: row.title || `Товар №${row.product_id}`,
+    image: getProductImageSources(row.main_image, row.images, [])[0] || '',
+    updated_at: row.updated_at,
+  });
+  return res.json({
+    configured: tiktokConfigured(),
+    connected: tiktokConnected(),
+    client_key: getSetting('tiktok_client_key', ''),
+    has_secret: Boolean(getSetting('tiktok_client_secret_encrypted', '')),
+    redirect_uri: tiktokRedirectUri,
+    account: { nickname: getSetting('tiktok_nickname', ''), username: getSetting('tiktok_username', ''), avatar: getSetting('tiktok_avatar', '') },
+    auth_error: getSetting('tiktok_auth_error', '') || null,
+    paused,
+    blocked_until: blocked || null,
+    block_reason: blocked ? tiktokBlockReason : null,
+    schedule: { interval_minutes: schedule.intervalMinutes, daily_cap: schedule.dailyCap, start_hour: schedule.startHour, end_hour: schedule.endHour },
+    posted_24h: recentPosts.length,
+    // When a video added now would go out: after everything already waiting.
+    next_slot: plan[queuedCount] ?? null,
+    queue: queueRows.map((row) => ({ ...shape(row), planned_at: row.status === 'queued' ? plan[planIndex++] ?? null : null })),
+    recent: recentRows.map((row) => ({ ...shape(row), posted_at: row.posted_at || null, link: tiktokPostLink(row.post_id) })),
+  });
+});
+
+app.post('/api/admin/tiktok/settings', requireAdmin, (req, res) => {
+  try {
+    const body = req.body || {};
+    if (typeof body.client_key === 'string') {
+      const clientKey = body.client_key.trim();
+      if (clientKey && !/^[A-Za-z0-9_-]{4,80}$/.test(clientKey)) return res.status(400).json({ error: 'Client key TikTok выглядит неправильно.' });
+      // Another app: its tokens do not fit the new keys.
+      if (clientKey !== getSetting('tiktok_client_key', '').trim()) clearTiktokTokens();
+      setSetting('tiktok_client_key', clientKey);
+    }
+    if (typeof body.client_secret === 'string' && body.client_secret.trim()) {
+      setSetting('tiktok_client_secret_encrypted', encryptInstagramToken(body.client_secret.trim()));
+    }
+    if (body.schedule && typeof body.schedule === 'object') {
+      const schedule = normalizeTiktokSchedule({
+        intervalMinutes: body.schedule.interval_minutes,
+        dailyCap: body.schedule.daily_cap,
+        startHour: body.schedule.start_hour,
+        endHour: body.schedule.end_hour,
+      });
+      setSetting('tiktok_interval_min', String(schedule.intervalMinutes));
+      setSetting('tiktok_daily_cap', String(schedule.dailyCap));
+      setSetting('tiktok_window_start', String(schedule.startHour));
+      setSetting('tiktok_window_end', String(schedule.endHour));
+    }
+    if (typeof body.paused === 'boolean') {
+      setSetting('tiktok_paused', body.paused ? '1' : '0');
+      if (!body.paused) tiktokBlockedUntil = 0;
+    }
+    return res.json({ success: true });
+  } catch (error) {
+    return res.status(503).json({ error: error instanceof Error ? error.message : 'Не удалось сохранить настройки TikTok.' });
+  }
+});
+
+app.post('/api/admin/tiktok/connect', requireAdmin, (_req, res) => {
+  if (!tiktokConfigured()) return res.status(400).json({ error: 'Сначала сохраните Client key и Client secret приложения TikTok.' });
+  const now = Date.now();
+  for (const [state, expires] of tiktokOAuthStates) if (expires < now) tiktokOAuthStates.delete(state);
+  const state = crypto.randomBytes(24).toString('hex');
+  tiktokOAuthStates.set(state, now + 15 * 60_000);
+  const url = new URL('https://www.tiktok.com/v2/auth/authorize/');
+  url.searchParams.set('client_key', getSetting('tiktok_client_key', '').trim());
+  url.searchParams.set('scope', 'user.info.basic,video.publish');
+  url.searchParams.set('response_type', 'code');
+  url.searchParams.set('redirect_uri', tiktokRedirectUri);
+  url.searchParams.set('state', state);
+  return res.json({ url: url.toString() });
+});
+
+// TikTok sends the admin back here after login; the one-time state proves the login was started from the admin panel.
+app.get('/api/tiktok/callback', async (req, res) => {
+  const back = (result: string, reason = '') => {
+    const url = new URL(`${tiktokSiteUrl}/`);
+    url.searchParams.set('admin', 'true');
+    url.searchParams.set('tiktok', result);
+    if (reason) url.searchParams.set('reason', reason.slice(0, 200));
+    return res.redirect(302, url.toString());
+  };
+  const state = String(req.query.state || '');
+  const expires = tiktokOAuthStates.get(state);
+  tiktokOAuthStates.delete(state);
+  if (!expires || expires < Date.now()) return back('error', 'Ссылка входа устарела. Нажмите «Подключить TikTok» ещё раз.');
+  if (req.query.error) return back('error', String(req.query.error_description || req.query.error));
+  const code = String(req.query.code || '');
+  if (!code) return back('error', 'TikTok не вернул код входа.');
+  try {
+    const payload = await tiktokFetch('/v2/oauth/token/', {
+      form: {
+        client_key: getSetting('tiktok_client_key', '').trim(),
+        client_secret: readTiktokSecret('tiktok_client_secret_encrypted', 'Сохраните Client secret TikTok.'),
+        code,
+        grant_type: 'authorization_code',
+        redirect_uri: tiktokRedirectUri,
+      },
+    });
+    const scopes = String(payload.scope || '').split(',').map((scope) => scope.trim());
+    if (!scopes.includes('video.publish')) return back('error', 'Нужно разрешить публикацию видео (video.publish).');
+    saveTiktokTokens(payload);
+    setSetting('tiktok_auth_error', '');
+    try {
+      await fetchTiktokCreatorInfo(String(payload.access_token));
+    } catch (error) {
+      console.warn('[TikTok] creator info after login', error instanceof Error ? error.message.slice(0, 200) : error);
+    }
+    return back('connected');
+  } catch (error) {
+    return back('error', error instanceof Error ? error.message : 'Не удалось подключить TikTok.');
+  }
+});
+
+app.post('/api/admin/tiktok/disconnect', requireAdmin, async (_req, res) => {
+  try {
+    const token = getSetting('tiktok_access_token_encrypted', '') ? readTiktokSecret('tiktok_access_token_encrypted', '') : '';
+    if (token && tiktokConfigured()) {
+      await tiktokFetch('/v2/oauth/revoke/', {
+        form: { client_key: getSetting('tiktok_client_key', '').trim(), client_secret: readTiktokSecret('tiktok_client_secret_encrypted', ''), token },
+      }).catch(() => undefined);
+    }
+  } catch { /* the local tokens are removed anyway */ }
+  clearTiktokTokens();
+  return res.json({ success: true });
+});
+
+/** Everything the posting form needs: the account as TikTok sees it now and a ready caption. */
+app.get('/api/admin/tiktok/compose', requireAdmin, async (req, res) => {
+  const productId = Number(req.query.product_id);
+  const product = Number.isSafeInteger(productId) ? reelCaptionProduct(productId) : undefined;
+  if (!product) return res.status(404).json({ error: 'Активный товар не найден.' });
+  if (!tiktokConnected()) return res.status(400).json({ error: 'Сначала подключите TikTok.' });
+  try {
+    const creator = await fetchTiktokCreatorInfo(await tiktokAccessToken());
+    setSetting('tiktok_auth_error', '');
+    return res.json({
+      creator: { ...creator, max_video_post_duration_sec: Math.min(REEL_MAX_SECONDS, creator.max_video_post_duration_sec) },
+      caption: defaultTiktokCaption(product, new URL(tiktokSiteUrl).host),
+    });
+  } catch (error) {
+    const code = error instanceof TiktokApiError ? error.code : '';
+    if (tiktokAuthProblem(code)) setSetting('tiktok_auth_error', (error as Error).message.slice(0, 500));
+    return res.status(503).json({ error: error instanceof Error ? error.message : 'TikTok недоступен.', code: code || undefined });
+  }
+});
+
+app.post('/api/admin/tiktok/posts', requireAdmin, (req, res) => {
+  const body = req.body || {};
+  const productId = Number(body.product_id);
+  const sourceUrl = String(body.source_url || '');
+  if (!Number.isSafeInteger(productId) || productId <= 0 || !sourceUrl) return res.status(400).json({ error: 'Не указан товар или видео.' });
+  if (!tiktokConfigured() || !tiktokConnected()) return res.status(400).json({ error: 'Сначала подключите TikTok.' });
+  if (body.consent !== true) return res.status(400).json({ error: 'Подтвердите согласие с правилами TikTok.' });
+  if (!isTiktokPrivacyLevel(body.privacy_level)) return res.status(400).json({ error: 'Выберите, кто увидит видео.' });
+  const brandOrganic = body.brand_organic === true;
+  const brandContent = body.brand_content === true;
+  if (body.disclose_commercial === true && !brandOrganic && !brandContent) {
+    return res.status(400).json({ error: 'Укажите, что именно продвигает видео: ваш бренд или чужой.' });
+  }
+  if (brandContent && body.privacy_level === 'SELF_ONLY') {
+    return res.status(400).json({ error: 'Брендированный контент нельзя публиковать с доступом «Только я».' });
+  }
+  const caption = trimTiktokCaption(String(body.caption || ''));
+  if (!caption) return res.status(400).json({ error: 'Добавьте подпись к видео.' });
+  const product = db.prepare("SELECT video_url, video_urls, youtube_url FROM products WHERE id = ? AND status = 'active'").get(productId) as {
+    video_url: string | null; video_urls: string | null; youtube_url: string | null;
+  } | undefined;
+  if (!product) return res.status(404).json({ error: 'Активный товар не найден.' });
+  if (!normalizeVideoUrls(product.video_urls, product.youtube_url || product.video_url || '').includes(sourceUrl)) {
+    return res.status(400).json({ error: 'У товара нет такого видео.' });
+  }
+  if (!mirroredVideoUrls.has(sourceUrl)) return res.status(409).json({ error: 'Копия видео в хранилище ещё не готова, попробуйте через пару минут.' });
+  const latest = db.prepare('SELECT status FROM tiktok_posts WHERE source_url = ? ORDER BY id DESC LIMIT 1').get(sourceUrl) as { status: string } | undefined;
+  if (latest && tiktokActiveStatuses.includes(latest.status)) return res.status(409).json({ error: 'Это видео уже в очереди TikTok.' });
+  if (latest?.status === 'published' && body.force !== true) return res.status(409).json({ error: 'Это видео уже опубликовано в TikTok.' });
+  if (latest?.status === 'uncertain' && body.force !== true) return res.status(409).json({ error: 'Сначала проверьте профиль TikTok: прошлая публикация могла выйти.' });
+  const now = Date.now();
+  const result = db.prepare(`
+    INSERT INTO tiktok_posts (product_id, source_url, status, caption, privacy_level, disable_comment, disable_duet, disable_stitch,
+      brand_organic, brand_content, queued_at, updated_at)
+    VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(productId, sourceUrl, caption, body.privacy_level, body.disable_comment === true ? 1 : 0, body.disable_duet === true ? 1 : 0,
+    body.disable_stitch === true ? 1 : 0, brandOrganic ? 1 : 0, brandContent ? 1 : 0, now, now);
+  void processTiktokQueue();
+  return res.json({ success: true, id: Number(result.lastInsertRowid), tiktok: { status: 'queued', error: null, link: null, updated_at: now } });
+});
+
+app.delete('/api/admin/tiktok/posts/:id', requireAdmin, (req, res) => {
+  const result = db.prepare("UPDATE tiktok_posts SET status = 'cancelled', updated_at = ? WHERE id = ? AND status = 'queued'").run(Date.now(), Number(req.params.id));
+  if (result.changes !== 1) return res.status(409).json({ error: 'Это видео уже публикуется, отменить нельзя.' });
+  return res.json({ success: true });
+});
+
+if (isVideoMirrorEnabled) {
+  setTimeout(() => { void processTiktokQueue(); }, 20_000);
+  setInterval(() => { void processTiktokQueue(); }, 30_000);
+}
 
 const videoProxyRateLimiter = rateLimit({
   windowMs: 60 * 1000,

@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, CheckCircle2, ExternalLink, Instagram, Loader2, Play, RefreshCw, Search } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ExternalLink, Instagram, Loader2, Music2, Play, RefreshCw, Search } from 'lucide-react';
 import { apiFetch } from '../api';
 import { videoFit } from '../utils/videoFit';
 import { AmbientBackdrop } from './VideoFeedParts';
+import { TIKTOK_STATUS_LABEL, TIKTOK_WORKING, TiktokPanel, TiktokPostDialog } from './TiktokPublishing';
+import type { TiktokStatus, TiktokVideoState } from './TiktokPublishing';
 
 type ReelStatus = 'queued' | 'rendering' | 'processing' | 'published' | 'failed' | 'uncertain';
 
@@ -15,6 +17,7 @@ interface ReelVideo {
   video_count: number;
   preview_url: string;
   reel: { status: ReelStatus; permalink: string | null; error: string | null; updated_at: number } | null;
+  tiktok: TiktokVideoState | null;
 }
 
 const PAGE_SIZE = 12;
@@ -67,11 +70,39 @@ function ReelPreview({ item }: { item: ReelVideo }) {
   </button>;
 }
 
-function ReelCard({ item, configured, busy, onPublish }: {
+/** TikTok line of a card: where the video is, and the button that opens TikTok's post form. */
+function TiktokCardLine({ item, ready, onTiktok }: { item: ReelVideo; ready: boolean; onTiktok: (item: ReelVideo) => void }) {
+  const state = item.tiktok;
+  const status = state?.status;
+  const working = status ? TIKTOK_WORKING.includes(status) : false;
+  if (working) return <p className="flex items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 py-2 text-[11px] font-semibold text-slate-700">
+    {status === 'queued' ? <Music2 className="h-3.5 w-3.5 shrink-0" /> : <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />}{TIKTOK_STATUS_LABEL[status!]}
+  </p>;
+  return <div className="space-y-1.5">
+    {status === 'published' && <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-bold text-slate-900">
+      <span className="inline-flex items-center gap-1"><CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />В TikTok</span>
+      {state?.link && <a href={state.link} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-semibold text-slate-600 hover:underline">Открыть<ExternalLink className="h-3 w-3" /></a>}
+    </p>}
+    {(status === 'failed' || status === 'uncertain') && state?.error && <p className={`flex gap-1.5 rounded-lg px-2.5 py-2 text-[11px] leading-snug ${status === 'uncertain' ? 'bg-amber-50 text-amber-900' : 'bg-red-50 text-red-700'}`}>
+      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" /><span className="break-words">TikTok: {state.error}</span>
+    </p>}
+    {status === 'published' || status === 'uncertain'
+      ? <button type="button" disabled={!ready} onClick={() => onTiktok(item)} className="text-[11px] font-semibold text-slate-400 hover:text-slate-700 disabled:opacity-40">
+        {status === 'uncertain' ? 'Видео нет в TikTok — опубликовать снова' : 'В TikTok ещё раз'}
+      </button>
+      : <button type="button" disabled={!ready} onClick={() => onTiktok(item)} title={ready ? undefined : 'Сначала подключите TikTok вверху страницы'} className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-950 px-3 py-2.5 text-xs font-extrabold text-white shadow-[2px_2px_0_#25f4ee,-1px_-1px_0_#fe2c55] transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-30 disabled:shadow-none">
+        <Music2 className="h-3.5 w-3.5" />{status === 'failed' ? 'В TikTok снова' : 'В TikTok'}
+      </button>}
+  </div>;
+}
+
+function ReelCard({ item, configured, busy, onPublish, tiktokReady, onTiktok }: {
   item: ReelVideo;
   configured: boolean;
   busy: boolean;
   onPublish: (item: ReelVideo, force: boolean) => void;
+  tiktokReady: boolean;
+  onTiktok: (item: ReelVideo) => void;
 }) {
   const status = item.reel?.status;
   const working = status ? WORKING.includes(status) : false;
@@ -111,6 +142,7 @@ function ReelCard({ item, configured, busy, onPublish }: {
         Опубликовать ещё раз
       </button>}
     </div>
+    <div className="border-t border-slate-100 pt-2.5"><TiktokCardLine item={item} ready={tiktokReady} onTiktok={onTiktok} /></div>
   </article>;
 }
 
@@ -124,6 +156,33 @@ export const InstagramReelsAdmin: React.FC<{ onOpenSettings?: () => void }> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [tiktok, setTiktok] = useState<TiktokStatus | null>(null);
+  const [tiktokTarget, setTiktokTarget] = useState<ReelVideo | null>(null);
+  const [tiktokNotice, setTiktokNotice] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const loadTiktok = useCallback(async () => {
+    try {
+      const response = await apiFetch('/api/admin/tiktok');
+      if (response.ok) setTiktok(await response.json());
+    } catch {
+      // TikTok is optional: the Instagram part keeps working.
+    }
+  }, []);
+
+  // Back from TikTok's sign-in page: say how it went and tidy the address bar.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const result = params.get('tiktok');
+    if (!result) return;
+    const reason = params.get('reason');
+    setTiktokNotice(result === 'connected'
+      ? { ok: true, text: 'TikTok подключён. Теперь нажимайте «В TikTok» под видео.' }
+      : { ok: false, text: `TikTok не подключён${reason ? `: ${reason}` : '.'}` });
+    params.delete('tiktok');
+    params.delete('reason');
+    const search = params.toString();
+    window.history.replaceState(null, '', `${window.location.pathname}${search ? `?${search}` : ''}${window.location.hash}`);
+  }, []);
 
   const load = useCallback(async (quiet = false) => {
     if (!quiet) setLoading(true);
@@ -140,17 +199,26 @@ export const InstagramReelsAdmin: React.FC<{ onOpenSettings?: () => void }> = ({
     } finally {
       if (!quiet) setLoading(false);
     }
-  }, []);
+    void loadTiktok();
+  }, [loadTiktok]);
 
   useEffect(() => { void load(); }, [load]);
 
   // While a Reel is on its way, the statuses refresh by themselves.
   const anyWorking = items.some((item) => item.reel && WORKING.includes(item.reel.status));
+  const tiktokBusy = Boolean(tiktok?.queue.some((post) => post.status !== 'queued'));
   useEffect(() => {
-    if (!anyWorking) return;
+    if (!anyWorking && !tiktokBusy) return;
     const timer = window.setInterval(() => { void load(true); }, 8000);
     return () => window.clearInterval(timer);
-  }, [anyWorking, load]);
+  }, [anyWorking, tiktokBusy, load]);
+  // Queued TikTok videos wait for their time slot: a slower check is enough.
+  const tiktokWaiting = Boolean(tiktok?.queue.length) && !tiktokBusy;
+  useEffect(() => {
+    if (!tiktokWaiting) return;
+    const timer = window.setInterval(() => { void load(true); }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [tiktokWaiting, load]);
 
   const visible = useMemo(() => {
     const words = query.trim().toLowerCase();
@@ -185,13 +253,22 @@ export const InstagramReelsAdmin: React.FC<{ onOpenSettings?: () => void }> = ({
   };
 
   const publishedCount = items.filter((item) => item.reel?.status === 'published').length;
+  const tiktokReady = Boolean(tiktok?.connected && !tiktok.auth_error);
+
+  const tiktokQueued = (state: TiktokVideoState) => {
+    const target = tiktokTarget;
+    setTiktokTarget(null);
+    if (!target) return;
+    setItems((current) => current.map((entry) => entry.source_url === target.source_url ? { ...entry, tiktok: state } : entry));
+    void loadTiktok();
+  };
 
   return <section className="space-y-4 py-4">
     <header className="flex flex-wrap items-start justify-between gap-3">
       <div className="max-w-2xl">
-        <h2 className="flex items-center gap-2 text-sm font-extrabold text-slate-900"><Instagram className="h-4 w-4 text-pink-600" />Reels в Instagram</h2>
+        <h2 className="flex items-center gap-2 text-sm font-extrabold text-slate-900"><Instagram className="h-4 w-4 text-pink-600" />Reels и TikTok</h2>
         <p className="mt-1 text-xs leading-relaxed text-slate-500">
-          Сервер сам собирает вертикальный ролик 9:16 — так же, как видео выглядит в ленте сайта, — и публикует его с названием, ценой и ссылкой на товар. Скачивать ничего не нужно. Ролик длиннее 90 секунд обрезается.
+          Сервер сам собирает вертикальный ролик 9:16 — так же, как видео выглядит в ленте сайта, — и публикует его с названием, ценой и ссылкой на товар. Скачивать ничего не нужно. Ролик длиннее 90 секунд обрезается. В TikTok видео встают в очередь и выходят по расписанию.
         </p>
       </div>
       <button type="button" disabled={loading} onClick={() => void load()} className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold disabled:opacity-50">
@@ -207,6 +284,8 @@ export const InstagramReelsAdmin: React.FC<{ onOpenSettings?: () => void }> = ({
       Instagram временно ограничил публикации через API. Ролики из очереди пойдут после {new Date(pausedUntil).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}.
     </p>}
     {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-xs text-red-700">{error}</p>}
+
+    <TiktokPanel status={tiktok} notice={tiktokNotice} onChanged={() => void loadTiktok()} />
 
     <div className="flex flex-wrap items-center gap-2">
       {([['new', 'Ещё не опубликованы'], ['published', `Опубликованы (${publishedCount})`], ['all', `Все (${items.length})`]] as const).map(([value, label]) => <button
@@ -227,12 +306,20 @@ export const InstagramReelsAdmin: React.FC<{ onOpenSettings?: () => void }> = ({
     </p>}
 
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-      {visible.slice(0, shown).map((item) => <ReelCard key={item.source_url} item={item} configured={configured} busy={busyKey === item.source_url} onPublish={(entry, force) => void publish(entry, force)} />)}
+      {visible.slice(0, shown).map((item) => <ReelCard key={item.source_url} item={item} configured={configured} busy={busyKey === item.source_url} onPublish={(entry, force) => void publish(entry, force)} tiktokReady={tiktokReady} onTiktok={setTiktokTarget} />)}
     </div>
     {visible.length > shown && <div className="flex justify-center">
       <button type="button" onClick={() => setShown((count) => count + PAGE_SIZE)} className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">
         Показать ещё ({visible.length - shown})
       </button>
     </div>}
+
+    {tiktokTarget && <TiktokPostDialog
+      target={{ product_id: tiktokTarget.product_id, source_url: tiktokTarget.source_url, title: tiktokTarget.title, previouslyPublished: tiktokTarget.tiktok?.status === 'published' || tiktokTarget.tiktok?.status === 'uncertain' }}
+      preview={<ReelPreview item={tiktokTarget} />}
+      nextSlot={tiktok?.next_slot ?? null}
+      onClose={() => setTiktokTarget(null)}
+      onQueued={tiktokQueued}
+    />}
   </section>;
 };

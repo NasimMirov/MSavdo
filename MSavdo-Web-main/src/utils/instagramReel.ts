@@ -66,9 +66,9 @@ export function reelVideoFilter(layout: ReelLayout): string {
  * ffmpeg arguments for a Reel Instagram accepts: H.264 720x1280 30 fps, keyframe every 2 s,
  * AAC 48 kHz stereo, index at the start of the file. Videos without sound get a silent track.
  */
-export function reelFfmpegArgs(input: string, output: string, info: ReelSourceInfo): string[] {
+export function reelFfmpegArgs(input: string, output: string, info: ReelSourceInfo, maxSeconds = REEL_MAX_SECONDS): string[] {
   const { width, height } = uprightSize(info);
-  const seconds = Math.min(REEL_MAX_SECONDS, info.duration);
+  const seconds = Math.min(maxSeconds, info.duration);
   const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', input];
   if (!info.hasAudio) args.push('-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000');
   args.push(

@@ -43,6 +43,10 @@ const AdminPanel = lazy(() => import('./components/AdminPanel').then((module) =>
 const ProductDetailModal = lazy(() => import('./components/ProductDetailModal').then((module) => ({ default: module.ProductDetailModal })));
 const CartDrawer = lazy(() => import('./components/CartDrawer').then((module) => ({ default: module.CartDrawer })));
 const RulesView = lazy(() => import('./components/RulesView').then((module) => ({ default: module.RulesView })));
+const PrivacyView = lazy(() => import('./components/PrivacyView').then((module) => ({ default: module.PrivacyView })));
+
+/** Direct addresses of the legal pages (TikTok and other services link to them). */
+const LEGAL_PAGE_PATHS: Record<string, 'rules' | 'privacy'> = { '/terms': 'rules', '/privacy': 'privacy' };
 const SettingsModal = lazy(() => import('./components/SettingsModal').then((module) => ({ default: module.SettingsModal })));
 
 type VideoFeedProduct = Pick<Product, 'id' | 'title' | 'main_image' | 'images' | 'delivery_type' | 'availability' | 'min_price_tjs' | 'max_price_tjs'> & {
@@ -342,7 +346,16 @@ function getCategoryIllustration(name: string): string {
 
 export default function App() {
   const { t } = useI18n();
-  const [currentView, setCurrentView] = useState<'catalog' | 'rules' | 'admin' | 'faq' | 'video'>('catalog');
+  const [currentView, setCurrentView] = useState<'catalog' | 'rules' | 'privacy' | 'admin' | 'faq' | 'video'>(
+    () => LEGAL_PAGE_PATHS[window.location.pathname.replace(/\/+$/, '')] ?? 'catalog',
+  );
+  // Leaving a legal page opened by its direct address: the address bar goes back to the shop.
+  const closeLegalPage = () => {
+    setCurrentView('catalog');
+    if (LEGAL_PAGE_PATHS[window.location.pathname.replace(/\/+$/, '')]) {
+      window.history.replaceState(window.history.state, '', `/${window.location.search}${window.location.hash}`);
+    }
+  };
   const [videoFeedProductId, setVideoFeedProductId] = useState<number | undefined>();
   const videoHistoryEntry = useRef(false);
   const [isCartOpen, setIsCartOpen] = useState(false);
@@ -1153,9 +1166,15 @@ export default function App() {
         {currentView === 'rules' && (
           <Suspense fallback={<div className="p-6 text-center text-sm text-slate-500">Загрузка…</div>}>
             <RulesView
-              onBack={() => setCurrentView('catalog')}
+              onBack={closeLegalPage}
               onOpenCart={() => setIsCartOpen(true)}
             />
+          </Suspense>
+        )}
+
+        {currentView === 'privacy' && (
+          <Suspense fallback={<div className="p-6 text-center text-sm text-slate-500">Загрузка…</div>}>
+            <PrivacyView onBack={closeLegalPage} whatsappPhone={whatsappPhone} />
           </Suspense>
         )}
 
@@ -1736,7 +1755,14 @@ export default function App() {
             >
               {t('rules')}
             </button>
-            <a 
+            <a
+              href="/privacy"
+              onClick={(event) => { event.preventDefault(); setCurrentView('privacy'); window.scrollTo(0, 0); }}
+              className="hover:text-amber-400 transition-colors"
+            >
+              {t('privacy')}
+            </a>
+            <a
               href={siteContent?.social?.instagram || 'https://instagram.com/msavdo_official'}
               target="_blank" 
               rel="noreferrer"

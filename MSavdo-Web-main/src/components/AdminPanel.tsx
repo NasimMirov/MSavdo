@@ -170,9 +170,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [backupError, setBackupError] = useState('');
 
   useEffect(() => {
-    if (new URLSearchParams(window.location.search).get('import') === '1') {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('import') === '1') {
       setIsImportModalOpen(true);
     }
+    // Back from TikTok's sign-in page: open the tab that shows the result.
+    if (params.get('tiktok')) setActiveTab('instagram_reels');
   }, []);
 
   const downloadBackup = async () => {
@@ -2300,7 +2303,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               { id: 'orders' as const, label: t('adminOrders'), icon: <Package className="h-4 w-4 text-amber-400" />, action: () => { setActiveTab('orders'); loadOrders(); }, badge: orders.length || undefined },
               { id: 'discounts' as const, label: 'Скидки', icon: <Percent className="h-4 w-4 text-amber-500" />, action: () => setActiveTab('discounts') },
               { id: 'promotions' as const, label: 'Акции', icon: <Sparkles className="h-4 w-4 text-purple-400" />, action: () => setActiveTab('promotions') },
-              { id: 'instagram_reels' as const, label: 'Reels в Instagram', icon: <Instagram className="h-4 w-4 text-pink-500" />, action: () => setActiveTab('instagram_reels') },
+              { id: 'instagram_reels' as const, label: 'Reels и TikTok', icon: <Instagram className="h-4 w-4 text-pink-500" />, action: () => setActiveTab('instagram_reels') },
             ],
           },
           {
