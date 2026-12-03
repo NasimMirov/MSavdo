@@ -59,6 +59,8 @@ export interface Category {
   subcategories?: Category[];
   /** Official Somon path for this category node. */
   path?: string;
+  /** Short name without the parent path ("Ноутбуки"). */
+  label?: string;
 }
 
 export interface CartItem {

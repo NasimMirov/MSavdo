@@ -78,7 +78,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
       {/* Изображение */}
       <div className="relative aspect-square overflow-hidden bg-slate-100 flex items-center justify-center">
         {!imageLoaded && !imageError && (
-          <div className="absolute inset-0 bg-slate-200 animate-pulse" />
+          <div className="absolute inset-0 bg-slate-200 animate-pulse motion-reduce:animate-none" aria-hidden="true" />
         )}
 
         {product.main_image && !imageError ? (
@@ -108,7 +108,8 @@ export const ProductCard: React.FC<ProductCardProps> = ({
               width={640}
               height={640}
               fetchPriority={isPriority ? 'high' : 'auto'}
-              className={`block w-full h-full object-contain group-hover:scale-105 transition-[transform,opacity] duration-500 ease-out ${
+              decoding={isPriority ? 'sync' : 'async'}
+              className={`block w-full h-full object-contain group-hover:scale-105 transition-[transform,opacity] duration-500 ease-out motion-reduce:transition-none motion-reduce:group-hover:scale-100 ${
                 imageLoaded ? 'opacity-100' : 'opacity-0'
               }`}
               loading={isPriority ? 'eager' : 'lazy'}
@@ -122,18 +123,18 @@ export const ProductCard: React.FC<ProductCardProps> = ({
 
         {/* Срок доставки */}
         {isStock ? (
-          <div className="absolute bottom-1 left-1 flex max-w-[calc(100%-0.5rem)] items-center gap-0.5 rounded-sm bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold leading-tight text-amber-950">
-            <Truck className="w-2.5 h-2.5 shrink-0" />
+          <div className="absolute bottom-1 left-1 flex max-w-[calc(100%-0.5rem)] items-center gap-0.5 rounded-md bg-[#fff1c2] px-1.5 py-0.5 text-[11px] font-bold leading-tight text-amber-950 shadow-sm">
+            <Truck className="w-3 h-3 shrink-0" aria-hidden="true" />
             <span className="min-w-0 leading-tight">{t('inStockOneDay')}</span>
           </div>
         ) : (
-          <div className="absolute bottom-1 left-1 flex max-w-[calc(100%-0.5rem)] items-center gap-0.5 rounded-md bg-[#f4c542] px-1.5 py-0.5 text-[9px] font-bold leading-tight text-black">
-            <Clock className="w-2.5 h-2.5 shrink-0" />
+          <div className="absolute bottom-1 left-1 flex max-w-[calc(100%-0.5rem)] items-center gap-0.5 rounded-md bg-[#f4c542] px-1.5 py-0.5 text-[11px] font-bold leading-tight text-black shadow-sm">
+            <Clock className="w-3 h-3 shrink-0" aria-hidden="true" />
             <span className="min-w-0 leading-tight">{t('delivery18to30')}</span>
           </div>
         )}
         {hasDiscount && (
-          <div className="absolute left-2 top-2 rounded-md bg-amber-400 px-1.5 py-0.5 text-[9px] font-black text-slate-950 shadow-sm">
+          <div className="absolute left-2 top-2 rounded-md bg-amber-400 px-1.5 py-0.5 text-[11px] font-black text-slate-950 shadow-sm">
             −{product.discount_percent}%
           </div>
         )}
@@ -141,16 +142,16 @@ export const ProductCard: React.FC<ProductCardProps> = ({
         {/* Быстрый выбор при наведении */}
         <div className="pointer-events-none absolute inset-0 hidden items-center justify-center bg-gradient-to-t from-black/45 via-black/10 to-transparent opacity-0 transition-opacity group-hover:opacity-100 [@media(hover:hover)]:flex">
           <div className="flex translate-y-2 items-center gap-1.5 rounded-full bg-black px-3.5 py-1.5 text-xs font-bold text-[#f4c542] shadow-lg transition-transform group-hover:translate-y-0">
-            <Eye className="w-3.5 h-3.5" />
+            <Eye className="w-3.5 h-3.5" aria-hidden="true" />
             <span>{language === 'tg' ? 'Дидан' : language === 'en' ? 'View' : 'Смотреть'}</span>
           </div>
         </div>
       </div>
 
       {/* Информация о товаре */}
-      <div className="flex flex-1 flex-col gap-0.5 px-2 py-1.5">
+      <div className="flex flex-1 flex-col gap-1 px-2 pt-1.5 pb-2">
         <div>
-          <h3 className="line-clamp-2 text-[12px] font-semibold leading-[1.15] text-slate-900 transition-colors group-hover:text-[#9a6b00] sm:text-sm">
+          <h3 className="line-clamp-2 text-[13px] font-semibold leading-snug text-slate-900 transition-colors group-hover:text-[#9a6b00] sm:text-sm">
             <a
               href={productUrl}
               className="text-inherit no-underline"
@@ -167,7 +168,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
         </div>
 
         {quantityDealLabel && (
-          <div className="flex items-center gap-1 text-[10px] font-semibold leading-tight text-amber-700 sm:text-xs">
+          <div className="flex items-center gap-1 text-[11px] font-semibold leading-tight text-amber-800 sm:text-xs">
             <BadgePercent className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span>{quantityDealLabel}</span>
           </div>
@@ -176,17 +177,17 @@ export const ProductCard: React.FC<ProductCardProps> = ({
         <div className="mt-auto flex flex-wrap items-end justify-between gap-x-1 gap-y-0.5 pt-0.5">
           <div className="min-w-0">
             {hasDiscount && (
-              <div className="mb-1 text-[10px] font-semibold leading-none text-slate-500 line-through">
+              <div className="mb-1 text-[11px] font-semibold leading-none text-slate-500 line-through">
                 {minOriginalPrice.toLocaleString('ru-RU')} с.
               </div>
             )}
             <div className={`text-[16px] font-extrabold leading-none tracking-tight sm:text-lg ${hasDiscount ? 'product-sale-price' : 'text-slate-950 price-text'}`}>
-              {maxPrice > minPrice && <span className="mr-0.5 text-[10px] font-bold text-slate-500 sm:text-xs">{t('priceFrom')}</span>}
+              {maxPrice > minPrice && <span className="mr-0.5 text-[11px] font-bold text-slate-600 sm:text-xs">{t('priceFrom')}</span>}
               {minPrice.toLocaleString('ru-RU')}
-              <span className="ml-1 text-[9px] font-bold text-slate-600 sm:text-[10px]">с.</span>
+              <span className="ml-0.5 text-[11px] font-bold text-slate-600">с.</span>
             </div>
           </div>
-          <span className={`text-[9px] font-semibold leading-tight sm:text-[10px] ${isStock ? 'text-emerald-700' : 'text-slate-500'}`}>
+          <span className={`text-[11px] font-semibold leading-tight ${isStock ? 'text-emerald-700' : 'text-slate-600'}`}>
             {isStock ? t('inStock') : t('onOrder')}
           </span>
         </div>

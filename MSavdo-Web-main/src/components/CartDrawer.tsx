@@ -6,6 +6,7 @@ import { useI18n } from '../i18n';
 import type { PromotionResult } from '../utils/promotions';
 import { MAX_CART_QUANTITY } from '../utils/cart';
 import { orderableVariants } from '../utils/productVariants';
+import { useModalA11y } from '../hooks/useModalA11y';
 
 type Quote = PromotionResult & {
   fingerprint: string;
@@ -85,6 +86,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   const [customerAddress, setCustomerAddress] = useState(savedCustomer.address);
   const [promoOpen, setPromoOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  // The cart is mounted only while open; Escape is ignored while the order is being sent.
+  useModalA11y(true, onClose, { closeOnEscape: !isSubmitting });
   const submittingRef = useRef(false);
   const [phoneError, setPhoneError] = useState('');
   const [submitError, setSubmitError] = useState('');
@@ -448,7 +451,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
             : !agreedWithRules
               ? copy.agreeRequired
               : '';
-  const fieldClass = 'w-full rounded-xl border border-slate-300 bg-white px-3.5 py-3 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-[#e2ac1c] focus:ring-2 focus:ring-[#f4c542]/40';
+  const fieldClass = 'w-full rounded-xl border border-slate-300 bg-white px-3.5 py-3 text-base text-slate-900 outline-none sm:text-sm transition placeholder:text-slate-400 focus:border-[#e2ac1c] focus:ring-2 focus:ring-[#f4c542]/40';
 
   return (
     <div className="anim-fade fixed inset-0 z-50 flex justify-end overflow-hidden bg-black/55 backdrop-blur-[2px]"
@@ -468,7 +471,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
             </div>
           </div>
           <button type="button" onClick={onClose} disabled={isSubmitting} aria-label={t('close')}
-            className="rounded-full border border-white/20 p-2 text-white/80 transition hover:border-[#f4c542] hover:text-[#f4c542] disabled:opacity-40">
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/20 text-white/80 transition hover:border-[#f4c542] hover:text-[#f4c542] disabled:opacity-40">
             <X className="h-5 w-5" />
           </button>
         </header>
@@ -522,7 +525,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                         <div className="flex items-start justify-between gap-2">
                           <h4 className="line-clamp-2 text-[13px] font-semibold leading-snug text-slate-900">{item.title}</h4>
                           <button type="button" onClick={() => onRemoveItem(item.id)} aria-label={t('removeCartItem')}
-                            className="-mr-1 -mt-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition hover:bg-red-50 hover:text-red-600">
+                            className="-mr-2 -mt-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-500 transition hover:bg-red-50 hover:text-red-600">
                             <Trash2 className="h-4 w-4" />
                           </button>
                         </div>
@@ -545,7 +548,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                                 if (variant) onAddVariant(item.id, variant);
                               }}
                               title={copy.addVariantHint}
-                              className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700"
+                              className="min-h-10 w-full rounded-lg border border-slate-200 bg-white px-2 text-base font-medium text-slate-700 sm:text-xs"
                             >
                               {productVariants.map((variant) => (
                                 <option key={variant.variant_sku} value={variant.variant_sku}>
@@ -565,18 +568,18 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                         <div className="mt-2 flex items-center justify-between gap-2">
                           <div className="flex items-center rounded-full border border-slate-200 bg-slate-50">
                             <button type="button" onClick={() => onUpdateQuantity(item.id, -1)} aria-label={t('decreaseQuantity')}
-                              className="flex h-9 w-9 items-center justify-center rounded-full text-slate-600 transition hover:bg-slate-200">
-                              <Minus className="h-3.5 w-3.5" />
+                              className="flex h-10 w-10 items-center justify-center rounded-full text-slate-700 transition hover:bg-slate-200">
+                              <Minus className="h-4 w-4" aria-hidden="true" />
                             </button>
                             <span className="min-w-6 text-center text-sm font-bold tabular-nums text-slate-900" aria-live="polite">{item.quantity}</span>
                             <button type="button" onClick={() => onUpdateQuantity(item.id, 1)} disabled={item.quantity >= MAX_CART_QUANTITY} aria-label={t('increaseQuantity')}
-                              className="flex h-9 w-9 items-center justify-center rounded-full text-slate-600 transition hover:bg-slate-200 disabled:opacity-40">
-                              <Plus className="h-3.5 w-3.5" />
+                              className="flex h-10 w-10 items-center justify-center rounded-full text-slate-700 transition hover:bg-slate-200 disabled:opacity-40">
+                              <Plus className="h-4 w-4" aria-hidden="true" />
                             </button>
                           </div>
                           <div className="text-right leading-tight">
                             {currentOriginalPrice > currentPrice && (
-                              <div className="text-[11px] text-slate-400 line-through tabular-nums">{currentOriginalPrice * item.quantity} TJS</div>
+                              <div className="text-[11px] text-slate-500 line-through tabular-nums">{currentOriginalPrice * item.quantity} TJS</div>
                             )}
                             <div className={`text-sm font-extrabold tabular-nums ${currentPrice < currentOriginalPrice ? 'product-sale-price' : 'text-slate-900 price-text'}`}>
                               {currentPrice * item.quantity} TJS
@@ -600,7 +603,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 {offersError && <p className="text-xs text-amber-700">{extra.offersError}</p>}
                 <div>
                   <button type="button" onClick={() => setPromoOpen((open) => !open)} aria-expanded={promoOpen || Boolean(promoCode)}
-                    className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 transition hover:text-slate-900">
+                    className="flex min-h-11 items-center gap-1.5 text-xs font-semibold text-slate-600 transition hover:text-slate-900">
                     <Tag className="h-3.5 w-3.5" />{extra.promoToggle}
                     <ChevronDown className={`h-3.5 w-3.5 transition ${promoOpen || promoCode ? 'rotate-180' : ''}`} />
                   </button>

@@ -11,11 +11,14 @@ import { ToastContainer, ToastItem } from './components/Toast';
 import HeaderLeaves from './components/HeaderLeaves';
 import { apiFetch, apiUrl } from './api';
 import { useI18n } from './i18n';
+import { useModalA11y } from './hooks/useModalA11y';
 import { addCartItem, mergeCartItems, MAX_CART_QUANTITY } from './utils/cart';
 import { readInitialCatalogCache, writeInitialCatalogCache } from './utils/catalogCache';
 import { shuffleVideoItems } from './utils/videoShuffle';
 import { videoOrigins, videoPreload, videoSourceCandidates } from './utils/videoSources';
 import { videoFit } from './utils/videoFit';
+import { calculateDiscountedPriceTjs } from './utils/pricing';
+import { categoryLabel, clearRecentSearches, highlightParts, matchCategories, readRecentSearches, rememberSearch, searchAlternatives } from './utils/searchAssist';
 import { AmbientBackdrop, PlayPauseFlash, VideoProductCard, VideoScrubber } from './components/VideoFeedParts';
 import {
   Search,
@@ -36,6 +39,10 @@ import {
   Send,
   Youtube,
   Video,
+  Mic,
+  Clock3,
+  TrendingUp,
+  LayoutGrid,
 } from 'lucide-react';
 
 const BRAND_LOGO_URL = '/msavdo-logo.webp';
@@ -56,6 +63,42 @@ type VideoFeedProduct = Pick<Product, 'id' | 'title' | 'main_image' | 'images' |
 
 // `src` is the direct CDN link when the server could resolve it, `source` the original link.
 type VideoFeedItem = { product: VideoFeedProduct; src: string; source?: string };
+
+type SpeechRecognitionLike = {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  start: () => void;
+  stop: () => void;
+  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onend: (() => void) | null;
+  onerror: (() => void) | null;
+};
+
+function getSpeechRecognition(): (new () => SpeechRecognitionLike) | undefined {
+  if (typeof window === 'undefined') return undefined;
+  const scope = window as unknown as {
+    SpeechRecognition?: new () => SpeechRecognitionLike;
+    webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+  };
+  return scope.SpeechRecognition || scope.webkitSpeechRecognition;
+}
+
+function Highlighted({ text, query }: { text: string; query: string }) {
+  return (
+    <>
+      {highlightParts(text, query).map((part, index) => part.match
+        ? <mark key={index} className="rounded-sm bg-amber-200/80 px-0.5 font-bold text-inherit">{part.text}</mark>
+        : <React.Fragment key={index}>{part.text}</React.Fragment>)}
+    </>
+  );
+}
+
+function hintPrice(product: Product): { from: boolean; value: number } {
+  const min = calculateDiscountedPriceTjs(product.min_price_tjs || 0, product.discount_percent || 0);
+  const max = calculateDiscountedPriceTjs(product.max_price_tjs || product.min_price_tjs || 0, product.discount_percent || 0);
+  return { from: max > min, value: min };
+}
 
 function findCategoryById(categories: Category[], id: number | null): Category | null {
   if (id === null) return null;
@@ -308,11 +351,11 @@ function VideoFeed({ products, initialProductId, onOpenProduct, onBack }: { prod
             {isActive && mediaState !== 'ready' && !youtubeId && <div className="absolute inset-0 z-[1] flex items-center justify-center bg-slate-950/10">{mediaState === 'blocked' ? <button type="button" onClick={(event) => { event.stopPropagation(); const video = videoRefs.current[index]; if (video) void video.play().then(() => { setPlaying(true); setMediaState('ready'); }).catch(() => setMediaState('blocked')); }} className="rounded-full border border-white/30 bg-black/55 px-5 py-3 text-sm font-bold text-white backdrop-blur">Нажмите, чтобы смотреть</button> : mediaState === 'error' ? <div className="rounded-full bg-black/55 px-4 py-2 text-sm font-semibold text-white">Видео временно недоступно</div> : <div className="h-8 w-8 animate-spin rounded-full border-2 border-white/30 border-t-white" aria-label="Загрузка видео" />}</div>}
             <div className="pointer-events-none absolute inset-x-0 bottom-0 h-64 bg-gradient-to-t from-slate-950/95 via-slate-950/35 to-transparent" />
             <div className="absolute inset-x-0 top-0 z-10 flex items-start justify-between p-3 pt-[max(0.75rem,env(safe-area-inset-top))]">
-              <button type="button" onClick={onBack} aria-label="Назад в каталог" className="flex h-9 w-9 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm"><span aria-hidden="true">←</span></button>
+              <button type="button" onClick={onBack} aria-label="Назад в каталог" className="flex h-11 w-11 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm"><span aria-hidden="true">←</span></button>
               <div className="flex items-center gap-2">
                 {!youtubeId && <>
-                  <button type="button" onClick={(event) => { event.stopPropagation(); setMuted((value) => !value); }} aria-label={muted ? 'Включить звук' : 'Выключить звук'} title={muted ? 'Включить звук' : 'Выключить звук'} className="flex h-9 w-9 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm">{muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}</button>
-                  <label className="flex h-9 items-center gap-1 rounded-full bg-black/45 px-2 text-white backdrop-blur-sm" aria-label="Скорость воспроизведения"><Gauge className="h-3.5 w-3.5" /><select value={playbackRate} onChange={(event) => setPlaybackRate(Number(event.target.value))} className="w-11 appearance-none bg-transparent text-[11px] font-bold text-white focus:outline-none">{[0.5, 0.75, 1, 1.25, 1.5, 2].map((rate) => <option key={rate} value={rate} className="text-slate-900">{rate}x</option>)}</select></label>
+                  <button type="button" onClick={(event) => { event.stopPropagation(); setMuted((value) => !value); }} aria-label={muted ? 'Включить звук' : 'Выключить звук'} title={muted ? 'Включить звук' : 'Выключить звук'} className="flex h-11 w-11 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm">{muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}</button>
+                  <label className="flex h-11 items-center gap-1 rounded-full bg-black/45 px-2.5 text-white backdrop-blur-sm" aria-label="Скорость воспроизведения"><Gauge className="h-4 w-4" aria-hidden="true" /><select value={playbackRate} onChange={(event) => setPlaybackRate(Number(event.target.value))} className="h-11 w-12 appearance-none bg-transparent text-base font-bold sm:text-sm text-white focus:outline-none">{[0.5, 0.75, 1, 1.25, 1.5, 2].map((rate) => <option key={rate} value={rate} className="text-slate-900">{rate}x</option>)}</select></label>
                 </>}
                 <ProductShareButton product={(fullProduct || product) as Product} className="z-20" menuAlignment="right" />
               </div>
@@ -345,7 +388,7 @@ function getCategoryIllustration(name: string): string {
 }
 
 export default function App() {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const [currentView, setCurrentView] = useState<'catalog' | 'rules' | 'privacy' | 'admin' | 'faq' | 'video'>(
     () => LEGAL_PAGE_PATHS[window.location.pathname.replace(/\/+$/, '')] ?? 'catalog',
   );
@@ -406,6 +449,10 @@ export default function App() {
     suggestions: string[];
     popular: Array<{ query_text: string; searches_count: number }>;
   }>({ suggestions: [], popular: [] });
+  const [productHints, setProductHints] = useState<Product[]>([]);
+  const [recentSearches, setRecentSearches] = useState<string[]>(() => readRecentSearches());
+  const [searchCorrection, setSearchCorrection] = useState<string | null>(null);
+  const [isListening, setIsListening] = useState(false);
   const [removedCartItem, setRemovedCartItem] = useState<CartItem | null>(null);
 
   // Фильтры, живой поиск и сортировка (Требование 7)
@@ -415,6 +462,7 @@ export default function App() {
   const [sortBy, setSortBy] = useState<'popular' | 'price_asc' | 'price_desc' | 'newest'>('popular');
   const [expandedCategoryId, setExpandedCategoryId] = useState<number | null>(null);
   const [isCategoryBrowserOpen, setIsCategoryBrowserOpen] = useState(false);
+  useModalA11y(isCategoryBrowserOpen, () => setIsCategoryBrowserOpen(false));
   const [isCategoriesOpen, setIsCategoriesOpen] = useState(false);
   const [deliveryCounts, setDeliveryCounts] = useState<{ all: number; order: number; stock: number } | null>(
     () => initialCatalogCache?.delivery_counts ?? null,
@@ -523,6 +571,55 @@ export default function App() {
   }, [currentView]);
 
   // Открытие карточки товара с автоматическим счетчиком просмотров
+  const trimmedSearch = searchQuery.trim();
+  const categoryMatches = useMemo(
+    () => (trimmedSearch.length >= 2 ? matchCategories(categoriesTree, trimmedSearch, 5) : []),
+    [categoriesTree, trimmedSearch],
+  );
+  const SpeechRecognitionCtor = getSpeechRecognition();
+  const hasSearchDropdown = trimmedSearch.length >= 2
+    ? categoryMatches.length > 0 || productHints.length > 0 || searchHints.suggestions.length > 0
+    : recentSearches.length > 0 || searchHints.popular.length > 0 || categoriesTree.length > 0;
+
+  const closeSearchDropdown = () => {
+    setIsSearchFocused(false);
+    searchInputRef.current?.blur();
+  };
+
+  const applySearch = (query: string) => {
+    setSearchQuery(query);
+    setRecentSearches(rememberSearch(query));
+    closeSearchDropdown();
+  };
+
+  const chooseSearchCategory = (category: Category) => {
+    setSelectedCategoryId(category.id);
+    setExpandedCategoryId(findCategoryParent(categoriesTree, category.id)?.id ?? (category.subcategories?.length ? category.id : null));
+    setSearchQuery('');
+    closeSearchDropdown();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const startVoiceSearch = () => {
+    if (!SpeechRecognitionCtor || isListening) return;
+    const recognition = new SpeechRecognitionCtor();
+    recognition.lang = language === 'en' ? 'en-US' : 'ru-RU';
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+    recognition.onresult = (event) => {
+      const transcript = event.results[0]?.[0]?.transcript?.trim();
+      if (transcript) applySearch(transcript);
+    };
+    recognition.onend = () => setIsListening(false);
+    recognition.onerror = () => setIsListening(false);
+    setIsListening(true);
+    try {
+      recognition.start();
+    } catch {
+      setIsListening(false);
+    }
+  };
+
   const handleOpenProduct = (p: Product) => {
     setSelectedProduct(p);
     if (!viewedProductIds.current.has(p.id)) {
@@ -648,18 +745,35 @@ export default function App() {
     if (append) setIsLoadingMore(true);
     else if (products.length === 0) setIsLoading(true);
     try {
-      const params = new URLSearchParams({
-        limit: '24',
-        offset: append ? String(products.length) : '0',
-        sort: sortBy,
-      });
-      if (searchQuery.trim()) params.set('search', searchQuery.trim());
-      if (selectedCategoryId !== null) params.set('category_id', String(selectedCategoryId));
-      if (deliveryFilter !== 'all') params.set('delivery_type', deliveryFilter);
-
-      const data = await safeFetchJson(`/api/products?${params.toString()}`);
+      const buildParams = (search: string) => {
+        const params = new URLSearchParams({
+          limit: '24',
+          offset: append ? String(products.length) : '0',
+          sort: sortBy,
+        });
+        if (search) params.set('search', search);
+        if (selectedCategoryId !== null) params.set('category_id', String(selectedCategoryId));
+        if (deliveryFilter !== 'all') params.set('delivery_type', deliveryFilter);
+        return params.toString();
+      };
+      const typedSearch = searchQuery.trim();
+      let correction: string | null = append ? searchCorrection : null;
+      let data = await safeFetchJson(`/api/products?${buildParams(correction || typedSearch)}`);
       if (requestId !== catalogRequestId.current) return;
       if (!Array.isArray(data?.products)) throw new Error('Сервер не вернул список товаров');
+      // Nothing found: retry with the wrong-keyboard-layout fix, transliteration and word stems.
+      if (!append && typedSearch && data.products.length === 0) {
+        for (const alternative of searchAlternatives(typedSearch).slice(0, 3)) {
+          const retry = await safeFetchJson(`/api/products?${buildParams(alternative)}`).catch(() => null);
+          if (requestId !== catalogRequestId.current) return;
+          if (Array.isArray(retry?.products) && retry.products.length > 0) {
+            data = retry;
+            correction = alternative;
+            break;
+          }
+        }
+      }
+      setSearchCorrection(correction);
       const page = data.products as Product[];
       setCatalogError(null);
       if (
@@ -824,7 +938,26 @@ export default function App() {
     const controller = new AbortController();
     const query = searchQuery.trim();
     setSearchHints({ suggestions: [], popular: [] });
+    setProductHints([]);
     const timer = window.setTimeout(() => {
+      if (query.length >= 2) {
+        const loadHints = async () => {
+          for (const candidate of [query, ...searchAlternatives(query).slice(0, 2)]) {
+            const hintParams = new URLSearchParams({ search: candidate, limit: '4', offset: '0', sort: 'popular' });
+            const response = await apiFetch(`/api/products?${hintParams.toString()}`, { signal: controller.signal });
+            if (!response.ok) return;
+            const data = await response.json();
+            if (controller.signal.aborted) return;
+            if (Array.isArray(data?.products) && data.products.length > 0) {
+              setProductHints(data.products.slice(0, 4));
+              return;
+            }
+          }
+        };
+        loadHints().catch((error) => {
+          if (error.name !== 'AbortError') console.error('[Search Product Hints Error]', error);
+        });
+      }
       const params = new URLSearchParams();
       if (query) params.set('q', query);
       apiFetch(`/api/search/suggestions?${params.toString()}`, { signal: controller.signal })
@@ -998,6 +1131,8 @@ export default function App() {
       </div>
     ) : null;
 
+  const isLegalView = currentView === 'rules' || currentView === 'privacy';
+
   return (
     <div className={`site-shell min-h-screen text-slate-900 flex flex-col antialiased selection:bg-amber-400 selection:text-black font-sans ${currentView === 'video' ? 'overflow-hidden' : 'pb-16 md:pb-0'}`}>
       
@@ -1011,15 +1146,17 @@ export default function App() {
       {/* ======================================================== */}
       <header className={`${currentView === 'video' ? 'hidden' : 'sticky'} top-0 z-40 brand-header text-slate-950`}>
         <HeaderLeaves />
-        <div className="relative z-[1] mx-auto flex min-h-14 max-w-7xl flex-wrap items-center gap-2 px-3 py-2 sm:min-h-[76px] sm:flex-nowrap sm:gap-6 sm:px-6 lg:px-8">
+        <div className="relative z-[1] mx-auto flex min-h-14 max-w-[1920px] flex-wrap items-center gap-2 px-3 py-2 sm:min-h-[76px] sm:flex-nowrap sm:gap-6 sm:px-4 lg:px-6">
           
-          <div 
+          <button
+            type="button"
             onClick={() => {
               setCurrentView('catalog');
               setSelectedCategoryId(null);
               setSearchQuery('');
             }}
-            className="cursor-pointer flex items-center gap-1.5 sm:gap-3 shrink-0 select-none group"
+            aria-label="MSavdo — на главную"
+            className="cursor-pointer flex min-h-11 items-center gap-1.5 sm:gap-3 shrink-0 select-none group rounded-xl text-left"
           >
             <div className="relative w-8 h-8 sm:w-12 sm:h-12 rounded-lg sm:rounded-xl overflow-hidden border border-black/10 shadow-md shrink-0 bg-[#f4c542] flex items-center justify-center">
               <img 
@@ -1029,11 +1166,11 @@ export default function App() {
               />
             </div>
             <span className="text-base sm:text-2xl font-black tracking-tight text-slate-950 font-heading">MSavdo</span>
-          </div>
+          </button>
 
           {currentView === 'catalog' && (
             <div className="relative min-w-0 flex-1 max-w-3xl md:ml-auto">
-              <Search className="absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-500 pointer-events-none" />
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500 pointer-events-none" aria-hidden="true" />
               <input
                 ref={searchInputRef}
                 type="search"
@@ -1043,68 +1180,186 @@ export default function App() {
                 onBlur={() => window.setTimeout(() => setIsSearchFocused(false), 120)}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter') {
-                    setIsSearchFocused(false);
-                    searchInputRef.current?.blur();
+                    setRecentSearches(rememberSearch(searchQuery));
+                    closeSearchDropdown();
                   }
                   if (event.key === 'Escape') setIsSearchFocused(false);
                 }}
-                placeholder={t('searchProducts')}
+                placeholder={isListening ? t('listening') : t('searchProducts')}
                 aria-label={t('searchProducts')}
-                className="w-full h-9 sm:h-11 rounded-lg sm:rounded-xl border border-black/10 bg-white/95 pl-8 sm:pl-9 pr-8 text-[11px] sm:text-sm font-medium text-slate-900 placeholder:text-slate-500 shadow-sm outline-none transition focus:ring-2 focus:ring-slate-900/20"
+                enterKeyHint="search"
+                autoComplete="off"
+                className={`w-full h-11 rounded-xl border border-black/10 bg-white/95 pl-9 ${searchQuery || SpeechRecognitionCtor ? 'pr-11' : 'pr-3'} text-base sm:text-sm font-medium text-slate-900 placeholder:text-sm placeholder:text-slate-500 shadow-sm outline-none transition focus:ring-2 focus:ring-slate-900/20`}
               />
-              {searchQuery && (
+              {searchQuery ? (
                 <button
                   type="button"
-                  onClick={() => setSearchQuery('')}
+                  onClick={() => { setSearchQuery(''); searchInputRef.current?.focus(); }}
                   aria-label={t('clearSearch')}
-                  className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-full p-1 text-slate-400 hover:text-slate-700"
+                  className="absolute right-0 top-1/2 -translate-y-1/2 flex h-11 w-11 items-center justify-center rounded-full text-slate-500 hover:text-slate-700"
                 >
                   <X className="w-4 h-4" />
                 </button>
-              )}
-              {isSearchFocused && (searchHints.suggestions.length > 0 || searchHints.popular.length > 0) && (
-                <div className="absolute left-0 right-0 top-full z-50 mt-1 max-h-[60vh] overflow-y-auto rounded-xl border border-slate-200 bg-white p-2 shadow-xl">
-                  {searchHints.suggestions.length > 0 && (
+              ) : SpeechRecognitionCtor ? (
+                <button
+                  type="button"
+                  onClick={startVoiceSearch}
+                  aria-label={t('voiceSearch')}
+                  title={t('voiceSearch')}
+                  className={`absolute right-0 top-1/2 -translate-y-1/2 flex h-11 w-11 items-center justify-center rounded-full transition ${isListening ? 'animate-pulse text-red-600' : 'text-slate-500 hover:text-slate-800'}`}
+                >
+                  <Mic className="w-4 h-4" />
+                </button>
+              ) : null}
+              {isSearchFocused && hasSearchDropdown && (
+                <div className="fixed inset-x-2 top-[calc(env(safe-area-inset-top)+3.75rem)] z-50 max-h-[min(72dvh,600px)] overflow-y-auto overflow-x-hidden overscroll-contain rounded-2xl border border-slate-200 bg-white p-1.5 shadow-2xl sm:absolute sm:inset-x-0 sm:top-full sm:mt-1">
+                  {trimmedSearch.length >= 2 && categoryMatches.length > 0 && (
                     <div className="mb-1">
-                      <p className="px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-slate-400">{t('searchSuggestions')}</p>
+                      <p className="px-2 py-1 text-[11px] font-bold uppercase tracking-wide text-slate-500">{t('searchCategories')}</p>
+                      <div className="flex flex-wrap gap-1 px-1 pb-1">
+                        {categoryMatches.map((match) => (
+                          <button
+                            key={`search-category-${match.category.id}`}
+                            type="button"
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() => chooseSearchCategory(match.category)}
+                            className="flex min-h-10 max-w-full items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1 text-left text-[13px] font-semibold text-slate-800 transition hover:border-amber-400 hover:bg-amber-50"
+                          >
+                            <LayoutGrid className="h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden="true" />
+                            <span className="flex min-w-0 flex-col leading-tight">
+                              <span className="truncate"><Highlighted text={match.label} query={trimmedSearch} /></span>
+                              {match.parentLabel && <span className="truncate text-[11px] font-medium text-slate-500">{match.parentLabel}</span>}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {trimmedSearch.length >= 2 && productHints.length > 0 && (
+                    <div className="mb-1">
+                      <p className="px-2 py-1 text-[11px] font-bold uppercase tracking-wide text-slate-500">{t('searchProductsSection')}</p>
+                      {productHints.map((product) => {
+                        const price = hintPrice(product);
+                        const image = product.main_image ? (() => {
+                          const url = new URL(product.main_image, window.location.origin);
+                          url.searchParams.set('width', '640');
+                          return url.href;
+                        })() : '';
+                        return (
+                          <button
+                            key={`search-product-${product.id}`}
+                            type="button"
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() => {
+                              setRecentSearches(rememberSearch(searchQuery));
+                              closeSearchDropdown();
+                              handleOpenProduct(product);
+                            }}
+                            className="flex min-h-14 w-full items-center gap-2.5 rounded-xl px-1.5 py-1.5 text-left transition hover:bg-amber-50"
+                          >
+                            <span className="h-12 w-12 shrink-0 overflow-hidden rounded-lg border border-slate-100 bg-slate-100">
+                              {image && <img src={image} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />}
+                            </span>
+                            <span className="min-w-0 flex-1">
+                              <span className="line-clamp-2 text-[13px] font-medium leading-snug text-slate-800"><Highlighted text={product.title} query={trimmedSearch} /></span>
+                              {price.value > 0 && (
+                                <span className="mt-0.5 block text-[13px] font-extrabold text-slate-900">
+                                  {price.from && <span className="mr-0.5 text-[11px] font-semibold text-slate-500">{t('priceFrom')}</span>}
+                                  {price.value.toLocaleString('ru-RU')} TJS
+                                </span>
+                              )}
+                            </span>
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => applySearch(searchQuery)}
+                        className="mt-0.5 flex min-h-11 w-full items-center justify-center gap-1.5 rounded-xl bg-black px-3 text-[13px] font-bold text-[#f4c542] transition hover:bg-zinc-800"
+                      >
+                        <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                        {t('searchSeeAll')}
+                      </button>
+                    </div>
+                  )}
+                  {trimmedSearch.length >= 2 && searchHints.suggestions.length > 0 && (
+                    <div className="mb-1">
+                      <p className="px-2 py-1 text-[11px] font-bold uppercase tracking-wide text-slate-500">{t('searchSuggestions')}</p>
                       {searchHints.suggestions.map((suggestion) => (
                         <button
                           key={`suggestion-${suggestion}`}
                           type="button"
                           onMouseDown={(event) => event.preventDefault()}
-                          onClick={() => {
-                            setSearchQuery(suggestion);
-                            setIsSearchFocused(false);
-                            searchInputRef.current?.blur();
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs text-slate-700 hover:bg-amber-50"
+                          onClick={() => applySearch(suggestion)}
+                          className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm text-slate-700 hover:bg-amber-50"
                         >
                           <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                          <span className="line-clamp-1">{suggestion}</span>
+                          <span className="line-clamp-1"><Highlighted text={suggestion} query={trimmedSearch} /></span>
                         </button>
                       ))}
                     </div>
                   )}
-                  {searchHints.popular.length > 0 && (
-                    <div>
-                      <p className="px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-slate-400">{t('popularSearches')}</p>
-                      {searchHints.popular.map((item) => (
+                  {trimmedSearch.length < 2 && recentSearches.length > 0 && (
+                    <div className="mb-1">
+                      <div className="flex items-center justify-between px-2">
+                        <p className="py-1 text-[11px] font-bold uppercase tracking-wide text-slate-500">{t('recentSearches')}</p>
                         <button
-                          key={`popular-${item.query_text}`}
                           type="button"
                           onMouseDown={(event) => event.preventDefault()}
-                          onClick={() => {
-                            setSearchQuery(item.query_text);
-                            setIsSearchFocused(false);
-                            searchInputRef.current?.blur();
-                          }}
-                          className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-left text-xs text-slate-700 hover:bg-amber-50"
+                          onClick={() => { clearRecentSearches(); setRecentSearches([]); }}
+                          className="min-h-10 px-2 text-xs font-semibold text-slate-500 hover:text-slate-900"
                         >
-                          <span className="line-clamp-1">{item.query_text}</span>
-                          <span className="shrink-0 text-[10px] text-slate-400">{item.searches_count}</span>
+                          {t('clearRecent')}
+                        </button>
+                      </div>
+                      {recentSearches.map((item) => (
+                        <button
+                          key={`recent-${item}`}
+                          type="button"
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => applySearch(item)}
+                          className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm text-slate-700 hover:bg-amber-50"
+                        >
+                          <Clock3 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                          <span className="line-clamp-1">{item}</span>
                         </button>
                       ))}
                     </div>
+                  )}
+                  {trimmedSearch.length < 2 && searchHints.popular.length > 0 && (
+                    <div className="mb-1">
+                      <p className="px-2 py-1 text-[11px] font-bold uppercase tracking-wide text-slate-500">{t('popularSearches')}</p>
+                      <div className="flex flex-wrap gap-1 px-1 pb-1">
+                        {searchHints.popular.map((item) => (
+                          <button
+                            key={`popular-${item.query_text}`}
+                            type="button"
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() => applySearch(item.query_text)}
+                            className="flex min-h-10 max-w-full items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 text-[13px] font-medium text-slate-700 transition hover:border-amber-400 hover:bg-amber-50"
+                          >
+                            <TrendingUp className="h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden="true" />
+                            <span className="truncate">{item.query_text}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {trimmedSearch.length < 2 && categoriesTree.length > 0 && (
+                    <button
+                      type="button"
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => {
+                        closeSearchDropdown();
+                        setBrowsingCategoryId(null);
+                        setIsCategoryBrowserOpen(true);
+                      }}
+                      className="flex min-h-11 w-full items-center justify-center gap-1.5 rounded-xl bg-black px-3 text-[13px] font-bold text-[#f4c542] transition hover:bg-zinc-800"
+                    >
+                      <LayoutGrid className="h-4 w-4" aria-hidden="true" />
+                      {t('allCategories')}
+                    </button>
                   )}
                 </div>
               )}
@@ -1126,9 +1381,9 @@ export default function App() {
                   onClick={() => setIsSettingsOpen(true)}
                   aria-label={t('settingsTitle')}
                   title={t('settingsTitle')}
-                  className="flex h-8 w-8 items-center justify-center rounded-full text-slate-950 transition hover:bg-black/10"
+                  className="flex h-11 w-11 items-center justify-center rounded-full text-slate-950 transition hover:bg-black/10"
                 >
-                  <Menu className="h-4 w-4" />
+                  <Menu className="h-5 w-5" />
                 </button>
               </div>
         </div>
@@ -1146,10 +1401,10 @@ export default function App() {
       {/* ======================================================== */}
       {/* 2. ОСНОВНОЙ КОНТЕНТ */}
       {/* ======================================================== */}
-      <main className={`flex w-full flex-1 flex-col sm:mx-auto ${currentView === 'video' ? 'h-[100dvh] min-h-0' : `max-w-7xl px-2.5 sm:px-6 lg:px-8 pb-[calc(4rem+env(safe-area-inset-bottom))] sm:pb-6 ${currentView === 'catalog' ? 'pt-1 sm:pt-1.5' : 'pt-2.5 sm:pt-6'}`}`}>
+      <main className={`flex w-full flex-1 flex-col sm:mx-auto ${currentView === 'video' ? 'h-[100dvh] min-h-0' : isLegalView ? '' : `max-w-[1920px] px-1.5 sm:px-4 lg:px-6 pb-[calc(4rem+env(safe-area-inset-bottom))] sm:pb-6 ${currentView === 'catalog' ? 'pt-1 sm:pt-1.5' : 'pt-2.5 sm:pt-6'}`}`}>
         
         {currentView === 'faq' && (
-          <section className="mx-auto max-w-3xl space-y-4 py-5">
+          <section className="mx-auto my-3 w-full max-w-3xl space-y-4 rounded-2xl bg-white/95 p-4 shadow-lg backdrop-blur sm:p-6">
             <button type="button" onClick={() => setCurrentView('catalog')} className="text-sm font-semibold text-slate-600">{t('backToCatalog')}</button>
             <h1 className="text-xl font-bold text-slate-900">{t('menuFaq')}</h1>
             <div className="space-y-3 divide-y divide-slate-200">
@@ -1204,18 +1459,21 @@ export default function App() {
                   setIsCategoriesOpen((open) => !open);
                 }}
                 aria-expanded={isCategoriesOpen}
-                className="flex h-7 max-w-full items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-[11px] font-bold text-slate-800 transition-colors hover:border-amber-400"
+                className="flex h-8 max-w-full items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-bold text-slate-800 transition-colors hover:border-amber-400"
               >
                 <span aria-hidden="true">☰</span>
                 <span className="truncate">
                   {selectedCategoryId === null
                     ? t('allCategories')
-                    : (findCategoryById(categoriesTree, selectedCategoryId)?.name || t('allCategories'))}
+                    : (() => {
+                      const current = findCategoryById(categoriesTree, selectedCategoryId);
+                      return current ? categoryLabel(current) : t('allCategories');
+                    })()}
                 </span>
-                <ChevronDown className={`h-3 w-3 shrink-0 transition-transform ${isCategoriesOpen ? 'rotate-180' : ''}`} />
+                <ChevronDown className={`h-3.5 w-3.5 shrink-0 transition-transform motion-reduce:transition-none ${isCategoriesOpen ? 'rotate-180' : ''}`} />
               </button>
               {isCategoriesOpen && (
-              <div className="grid w-max max-w-full auto-cols-[132px] grid-flow-col grid-rows-2 gap-1 overflow-x-auto pb-1 scrollbar-none sm:auto-cols-[160px]">
+              <div className="grid w-max max-w-full auto-cols-[136px] grid-flow-col grid-rows-2 gap-1 overflow-x-auto overscroll-x-contain pb-1 scrollbar-none snap-x sm:auto-cols-[170px]">
                 <button
                   type="button"
                   onClick={() => {
@@ -1224,14 +1482,14 @@ export default function App() {
                     setIsCategoriesOpen(false);
                   }}
                   aria-pressed={selectedCategoryId === null}
-                  className={`flex h-7 min-w-0 items-center gap-1 rounded-md border px-1.5 py-1 text-left transition-colors ${
+                  className={`flex h-8 min-w-0 snap-start items-center gap-1 rounded-md border px-1.5 py-1 text-left transition-colors ${
                     selectedCategoryId === null
                       ? 'border-slate-900 bg-slate-900 text-white shadow-sm'
                       : 'border-slate-200 bg-white text-slate-700 hover:border-amber-400'
                   }`}
                 >
                   <span className="text-xs leading-none" aria-hidden="true">🛍️</span>
-                  <span className="truncate text-[10px] font-bold">{t('allCategories')}</span>
+                  <span className="truncate text-[11px] font-bold">{t('allCategories')}</span>
                 </button>
 
                 {categoriesTree.map((section) => {
@@ -1246,17 +1504,17 @@ export default function App() {
                         setExpandedCategoryId(isExpanded ? null : section.id);
                       }}
                       aria-pressed={isSelected}
-                      title={section.name}
-                      className={`flex h-7 min-w-0 items-center gap-1 rounded-md border px-1.5 py-1 text-left transition-colors ${
+                      title={categoryLabel(section)}
+                      className={`flex h-8 min-w-0 snap-start items-center gap-1 rounded-md border px-1.5 py-1 text-left transition-colors ${
                         isSelected
                           ? 'border-amber-500 bg-amber-100 text-slate-950 shadow-sm'
                           : 'border-slate-200 bg-white text-slate-700 hover:border-amber-400'
                       }`}
                     >
                       <span className="text-xs leading-none" aria-hidden="true">{getCategoryIllustration(section.name)}</span>
-                      <span className="truncate text-[9px] font-bold leading-tight">{section.name}</span>
+                      <span className="truncate text-[10px] font-bold leading-tight">{categoryLabel(section)}</span>
                       {section.subcategories && section.subcategories.length > 0 && (
-                        <ChevronDown className={`h-2.5 w-2.5 shrink-0 transition-transform ${isExpanded ? 'rotate-180' : ''}`} />
+                        <ChevronDown className={`ml-auto h-3 w-3 shrink-0 transition-transform ${isExpanded ? 'rotate-180' : ''}`} />
                       )}
                     </button>
                   );
@@ -1279,14 +1537,14 @@ export default function App() {
                           if (!category.subcategories?.length) setIsCategoriesOpen(false);
                         }}
                         aria-pressed={selectedCategoryId === category.id}
-                        title={category.name}
-                        className={`min-w-0 truncate rounded-md px-1.5 py-1 text-left text-[9px] font-semibold transition-colors ${
+                        title={categoryLabel(category)}
+                        className={`min-h-8 min-w-0 truncate rounded-md px-2 py-1.5 text-left text-[11px] font-semibold transition-colors ${
                           selectedCategoryId === category.id
                             ? 'bg-slate-900 text-white'
-                            : 'bg-slate-100 text-slate-600 hover:bg-amber-100 hover:text-slate-900'
+                            : 'bg-white/90 text-slate-700 hover:bg-amber-100 hover:text-slate-900'
                         }`}
                       >
-                        {category.name}
+                        {categoryLabel(category)}
                         {category.subcategories?.length ? ' ›' : ''}
                       </button>
                     ))}
@@ -1296,66 +1554,78 @@ export default function App() {
             </section>
 
             {/* Компактный единый фильтр доставки */}
-            <div className="flex max-w-full items-center gap-1 overflow-x-auto pb-0.5 scrollbar-none text-[10px] sm:text-xs font-semibold">
+            <div className="-mx-1.5 flex max-w-[calc(100%+0.75rem)] items-center gap-1 overflow-x-auto overscroll-x-contain px-1.5 pb-0.5 scrollbar-none text-[11px] sm:text-xs font-semibold sm:mx-0 sm:max-w-full sm:px-0">
               <button
                 type="button"
                 onClick={() => setDeliveryFilter('all')}
                 aria-pressed={deliveryFilter === 'all'}
-                className={`shrink-0 rounded-full border px-3 py-1.5 transition ${deliveryFilter === 'all' ? 'chip-active border-black bg-black text-[#f4c542] shadow-sm' : 'border-slate-200 bg-white/80 text-slate-700 backdrop-blur hover:border-[#e2ac1c]'}`}
+                className={`flex h-8 shrink-0 items-center rounded-full border px-3 transition ${deliveryFilter === 'all' ? 'chip-active border-black bg-black text-[#f4c542] shadow-sm' : 'border-slate-200 bg-white/80 text-slate-700 backdrop-blur hover:border-[#e2ac1c]'}`}
               >
                 {t('allProducts')}
-                {deliveryCounts && <span className="ml-1 text-[8px] font-medium opacity-70">({deliveryCounts.all})</span>}
+                {deliveryCounts && <span className="ml-1 text-[10px] font-medium opacity-75">({deliveryCounts.all})</span>}
               </button>
               <button
                 type="button"
                 onClick={() => setDeliveryFilter('order')}
                 aria-pressed={deliveryFilter === 'order'}
-                className={`shrink-0 rounded-full border px-3 py-1.5 transition ${deliveryFilter === 'order' ? 'chip-active border-black bg-black text-[#f4c542] shadow-sm' : 'border-slate-200 bg-white/80 text-slate-700 backdrop-blur hover:border-[#e2ac1c]'}`}
+                className={`flex h-8 shrink-0 items-center rounded-full border px-3 transition ${deliveryFilter === 'order' ? 'chip-active border-black bg-black text-[#f4c542] shadow-sm' : 'border-slate-200 bg-white/80 text-slate-700 backdrop-blur hover:border-[#e2ac1c]'}`}
               >
                 {t('delivery18to30')}
-                {deliveryCounts && <span className="ml-1 text-[8px] font-medium opacity-70">({deliveryCounts.order})</span>}
+                {deliveryCounts && <span className="ml-1 text-[10px] font-medium opacity-75">({deliveryCounts.order})</span>}
               </button>
               <button
                 type="button"
                 onClick={() => setDeliveryFilter('stock')}
                 aria-pressed={deliveryFilter === 'stock'}
-                className={`shrink-0 rounded-full border px-3 py-1.5 transition ${deliveryFilter === 'stock' ? 'chip-active border-black bg-black text-[#f4c542] shadow-sm' : 'border-slate-200 bg-white/80 text-slate-700 backdrop-blur hover:border-[#e2ac1c]'}`}
+                className={`flex h-8 shrink-0 items-center rounded-full border px-3 transition ${deliveryFilter === 'stock' ? 'chip-active border-black bg-black text-[#f4c542] shadow-sm' : 'border-slate-200 bg-white/80 text-slate-700 backdrop-blur hover:border-[#e2ac1c]'}`}
               >
                 {t('inStockOneDay')}
-                {deliveryCounts && <span className="ml-1 text-[8px] font-medium opacity-70">({deliveryCounts.stock})</span>}
+                {deliveryCounts && <span className="ml-1 text-[10px] font-medium opacity-75">({deliveryCounts.stock})</span>}
               </button>
             </div>
 
             {/* ПАНЕЛЬ СОРТИРОВКИ МАРКЕТПЛЕЙСА (ТРЕБОВАНИЕ 7) */}
+            {searchCorrection && trimmedSearch && (
+              <div role="status" className="flex flex-wrap items-center gap-x-1.5 gap-y-1 rounded-xl bg-white/90 px-3 py-2 text-xs text-slate-700 shadow-sm backdrop-blur">
+                <span>{t('searchCorrected')}</span>
+                <button
+                  type="button"
+                  onClick={() => applySearch(searchCorrection)}
+                  className="font-bold text-slate-950 underline decoration-amber-500 decoration-2 underline-offset-2"
+                >
+                  «{searchCorrection}»
+                </button>
+              </div>
+            )}
             <div className="flex items-center justify-between gap-2 pt-1 pb-1">
-              <div className="text-[11px] sm:text-xs text-slate-500 font-medium flex items-center gap-1.5">
+              <div className="flex h-8 items-center gap-1.5 rounded-full bg-white/85 px-3 text-xs font-medium text-slate-600 shadow-sm backdrop-blur">
                 <span>{t('foundProducts')}</span>
                 <span className="font-bold text-slate-900 font-mono">{totalProductCount}</span>
               </div>
 
-              <div className="relative flex shrink-0 items-center gap-1.5 rounded-full border border-slate-200 bg-white/80 px-3 py-1.5 shadow-sm backdrop-blur transition focus-within:border-[#e2ac1c]">
-                <SlidersHorizontal className="h-3.5 w-3.5 text-slate-500" />
+              <div className="relative flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-slate-200 bg-white/80 px-3 shadow-sm backdrop-blur transition focus-within:border-[#e2ac1c]">
+                <SlidersHorizontal className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
                 <select
                   aria-label={t('sortProducts')}
                   value={sortBy}
                   onChange={(event) => setSortBy(event.target.value as typeof sortBy)}
-                  className="max-w-[155px] appearance-none bg-transparent pr-4 text-[10px] sm:text-xs font-semibold text-slate-700 outline-none"
+                  className="h-8 max-w-[150px] appearance-none bg-transparent pr-4 text-[11px] sm:text-xs font-semibold text-slate-700 outline-none"
                 >
                   <option value="popular">{t('popular')}</option>
                   <option value="price_asc">{t('cheapest')}</option>
                   <option value="price_desc">{t('expensive')}</option>
                   <option value="newest">{t('newest')}</option>
                 </select>
-                <ChevronDown className="pointer-events-none absolute right-2 h-3 w-3 text-slate-500" />
+                <ChevronDown className="pointer-events-none absolute right-2 h-3 w-3 text-slate-500" aria-hidden="true" />
               </div>
             </div>
 
             {/* СЕТКА ТОВАРОВ: 2 КОЛОНКИ НА СМАРТФОНАХ (ЧЕТКО И КРАСИВО) */}
             <section>
               {isLoading ? (
-                <div className="grid grid-cols-2 gap-1 sm:grid-cols-2 sm:gap-2 md:grid-cols-3 xl:grid-cols-4">
-                  {[...Array(2)].map((_, i) => (
-                    <div key={i} className="overflow-hidden rounded-sm border border-slate-200 bg-white animate-pulse">
+                <div className="grid grid-cols-2 gap-1 sm:grid-cols-3 sm:gap-2 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7">
+                  {[...Array(12)].map((_, i) => (
+                    <div key={i} className="overflow-hidden rounded-sm border border-slate-200 bg-white animate-pulse motion-reduce:animate-none" aria-hidden="true">
                       <div className="aspect-square bg-slate-200" />
                       <div className="space-y-2 p-2">
                         <div className="h-4 bg-slate-200 rounded w-3/4" />
@@ -1369,7 +1639,7 @@ export default function App() {
                   <h3 className="text-sm font-bold text-slate-900">{t('catalogLoadError')}</h3>
                   <p className="text-xs text-slate-500">{t('catalogLoadRetry')}</p>
                   <button type="button" onClick={() => void fetchProducts()}
-                    className="min-h-10 rounded-lg bg-amber-400 px-4 text-xs font-bold text-black">{t('retry')}</button>
+                    className="min-h-11 rounded-lg bg-amber-400 px-5 text-sm font-bold text-black">{t('retry')}</button>
                 </div>
               ) : products.length === 0 ? (
                 <div className="bg-white border border-slate-200 rounded-3xl p-8 sm:p-12 text-center space-y-3 shadow-xs max-w-lg mx-auto my-6">
@@ -1377,7 +1647,7 @@ export default function App() {
                   <h3 className="text-sm sm:text-base font-bold text-slate-900">
                     {t('noProducts')}
                   </h3>
-                  <p className="text-xs text-slate-400">
+                  <p className="text-xs text-slate-500">
                     {t('changeSearch')}
                   </p>
                   <button
@@ -1386,7 +1656,8 @@ export default function App() {
                       setSearchQuery('');
                       setDeliveryFilter('all');
                     }}
-                    className="mt-2 px-4 py-2 bg-black text-amber-400 rounded-xl text-xs font-bold hover:bg-zinc-800 transition-colors"
+                    type="button"
+                    className="mt-2 min-h-11 px-5 py-2 bg-black text-amber-400 rounded-xl text-sm font-bold hover:bg-zinc-800 transition-colors"
                   >
                     {t('showCatalog')}
                   </button>
@@ -1405,7 +1676,7 @@ export default function App() {
                   )}
                 </div>
               ) : (
-                <div className="grid grid-cols-2 gap-1 sm:grid-cols-2 sm:gap-2 md:grid-cols-3 xl:grid-cols-4">
+                <div className="grid grid-cols-2 gap-1 sm:grid-cols-3 sm:gap-2 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7">
                   {products.map((product, index) => (
                     <ProductCard
                       key={product.id}
@@ -1427,16 +1698,16 @@ export default function App() {
                 type="button"
                 onClick={() => { void fetchProducts(true); }}
                 disabled={isLoadingMore}
-                className="mx-auto flex min-h-10 items-center justify-center rounded-lg border border-slate-200 bg-white px-5 text-xs font-bold text-slate-700 transition hover:border-amber-400 disabled:opacity-60"
+                className="mx-auto flex min-h-11 items-center justify-center rounded-xl border border-slate-200 bg-white px-6 text-sm font-bold text-slate-700 transition hover:border-amber-400 disabled:opacity-60"
               >
                 {isLoadingMore ? t('loadingMore') : t('loadMore')}
               </button>
             )}
 
             {selectedCategoryId !== null && recommendedProducts.length > 0 && (
-              <section className="space-y-3 border-t border-slate-200 pt-4">
-                <h2 className="text-sm font-bold text-slate-900">{t('relatedBranchProducts')}</h2>
-                <div className="grid grid-cols-2 gap-1 sm:grid-cols-3 sm:gap-2 md:grid-cols-4">
+              <section className="space-y-2 pt-3">
+                <h2 className="inline-flex h-8 items-center rounded-full bg-white/85 px-3 text-sm font-bold text-slate-900 shadow-sm backdrop-blur">{t('relatedBranchProducts')}</h2>
+                <div className="grid grid-cols-2 gap-1 sm:grid-cols-3 sm:gap-2 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7">
                   {recommendedProducts
                     .filter((product) => !products.some((current) => current.id === product.id))
                     .map((product) => (
@@ -1464,7 +1735,7 @@ export default function App() {
             role="dialog"
             aria-modal="true"
             aria-label={t('categoryBrowse')}
-            className="anim-sheet-up flex max-h-[88dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl"
+            className="anim-sheet-up flex max-h-[88dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-3xl bg-white pb-[env(safe-area-inset-bottom)] shadow-2xl sm:rounded-3xl sm:pb-0"
             onClick={(event) => event.stopPropagation()}
           >
             <header className="flex items-center gap-3 border-b-2 border-[#f4c542] bg-black p-4 text-white">
@@ -1476,9 +1747,9 @@ export default function App() {
                     setBrowsingCategoryId(parent?.id ?? null);
                   }}
                   aria-label={t('backToCatalog')}
-                  className="rounded-full p-2 text-white/80 transition hover:bg-white/10 hover:text-[#f4c542]"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white/80 transition hover:bg-white/10 hover:text-[#f4c542]"
                 >
-                  <ChevronDown className="h-4 w-4 rotate-90" />
+                  <ChevronDown className="h-5 w-5 rotate-90" />
                 </button>
               )}
               <div className="min-w-0 flex-1">
@@ -1488,19 +1759,22 @@ export default function App() {
                 <p className="truncate text-xs text-[#f4c542]">
                   {browsingCategoryId === null
                     ? t('chooseCategory')
-                    : findCategoryById(categoriesTree, browsingCategoryId)?.name}
+                    : (() => {
+                      const current = findCategoryById(categoriesTree, browsingCategoryId);
+                      return current ? categoryLabel(current) : '';
+                    })()}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setIsCategoryBrowserOpen(false)}
                 aria-label={t('close')}
-                className="rounded-full border border-white/20 p-2 text-white/80 transition hover:border-[#f4c542] hover:text-[#f4c542]"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/20 text-white/80 transition hover:border-[#f4c542] hover:text-[#f4c542]"
               >
                 <X className="h-5 w-5" />
               </button>
             </header>
-            <div className="overflow-y-auto overscroll-contain p-3">
+            <div className="leaf-surface overflow-y-auto overscroll-contain p-3">
               {browsingCategoryId === null ? (
                 <div className="grid grid-cols-2 gap-1.5 sm:gap-2">
                   {categoriesTree.map((section) => (
@@ -1508,14 +1782,14 @@ export default function App() {
                       key={section.id}
                       type="button"
                       onClick={() => setBrowsingCategoryId(section.id)}
-                      className="flex min-h-12 min-w-0 items-center gap-2 rounded-xl border border-slate-200 px-2 py-1.5 text-left transition hover:border-[#e2ac1c] hover:bg-amber-50 active:scale-[0.98]"
+                      className="flex min-h-14 min-w-0 items-center gap-2 rounded-xl border border-white/40 bg-white/90 px-2.5 py-2 text-left shadow-sm backdrop-blur transition hover:border-[#e2ac1c] hover:bg-amber-50 active:scale-[0.98] motion-reduce:active:scale-100"
                     >
                       <span className="text-base" aria-hidden="true">{getCategoryIllustration(section.name)}</span>
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[10px] font-bold text-slate-800">{section.name}</span>
-                        <span className="block text-[9px] text-slate-500">{t('categoryProductCount')}: {section.product_count || 0}</span>
+                        <span className="line-clamp-2 break-words hyphens-auto text-xs font-bold leading-tight text-slate-800">{categoryLabel(section)}</span>
+                        <span className="block text-[11px] text-slate-500">{t('categoryProductCount')}: {section.product_count || 0}</span>
                       </span>
-                      <ChevronDown className="h-3.5 w-3.5 -rotate-90 text-slate-400" />
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0 -rotate-90 text-slate-400" aria-hidden="true" />
                     </button>
                   ))}
                 </div>
@@ -1532,7 +1806,7 @@ export default function App() {
                         setBrowsingCategoryId(null);
                         window.scrollTo({ top: 0, behavior: 'smooth' });
                       }}
-                      className="flex w-full items-center justify-between rounded-lg bg-slate-900 px-3 py-2 text-left text-[10px] font-bold text-white"
+                      className="flex min-h-11 w-full items-center justify-between gap-2 rounded-lg bg-black px-3 py-2 text-left text-xs font-bold text-[#f4c542] shadow-sm"
                     >
                       <span>{t('showSectionProducts')}</span>
                       <span>{t('categoryProductCount')}: {section.product_count || 0}</span>
@@ -1552,10 +1826,10 @@ export default function App() {
                           setBrowsingCategoryId(null);
                           window.scrollTo({ top: 0, behavior: 'smooth' });
                         }}
-                        className="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-200 px-2.5 py-2 text-left text-[10px] font-semibold text-slate-700 transition hover:border-amber-400 hover:bg-amber-50"
+                        className="flex min-h-11 w-full items-center justify-between gap-2 rounded-lg border border-white/40 bg-white/90 px-3 py-2 text-left text-[13px] font-semibold text-slate-700 shadow-sm backdrop-blur transition hover:border-amber-400 hover:bg-amber-50"
                       >
-                        <span className="min-w-0 truncate">{category.name}</span>
-                        <span className="flex shrink-0 items-center gap-1 text-[9px] font-medium text-slate-500">
+                        <span className="min-w-0 truncate">{categoryLabel(category)}</span>
+                        <span className="flex shrink-0 items-center gap-1 text-[11px] font-medium text-slate-500">
                           {t('categoryProductCount')}: {category.product_count || 0}
                           {category.subcategories?.length ? <ChevronDown className="h-3 w-3 -rotate-90" /> : null}
                         </span>
@@ -1651,32 +1925,39 @@ export default function App() {
           )}
         </>
       )}
-      <div className={`${currentView === 'video' ? 'hidden' : 'flex'} fixed bottom-0 left-0 right-0 z-40 items-center justify-around border-t border-[#f4c542]/25 bg-black/90 backdrop-blur-md px-4 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] text-white shadow-2xl md:hidden`}>
+      <nav aria-label="Основная навигация" className={`${currentView === 'video' ? 'hidden' : 'grid'} fixed bottom-0 left-0 right-0 z-40 grid-cols-5 border-t border-[#f4c542]/25 bg-black/90 pt-1 pb-[calc(0.25rem+env(safe-area-inset-bottom))] pl-[max(0.25rem,env(safe-area-inset-left))] pr-[max(0.25rem,env(safe-area-inset-right))] text-white shadow-2xl backdrop-blur-md md:hidden`}>
         <button
+          type="button"
           onClick={() => {
             window.dispatchEvent(new Event('msavdo:primary-image-ready'));
             setCurrentView('catalog');
             setSelectedCategoryId(null);
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
-          className={`flex flex-col items-center gap-1 ${currentView === 'catalog' ? 'text-amber-400' : 'text-zinc-400'}`}
+          aria-current={currentView === 'catalog' ? 'page' : undefined}
+          className={`flex min-h-12 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 transition-colors active:bg-zinc-800 ${currentView === 'catalog' ? 'text-amber-400' : 'text-zinc-300'}`}
         >
-          <Home className="w-4 h-4" />
-          <span className="text-[10px] font-bold">{t('catalog')}</span>
+          <Home className="h-5 w-5" aria-hidden="true" />
+          <span className="max-w-full truncate text-[11px] font-bold leading-tight">{t('catalog')}</span>
         </button>
 
         <button
+          type="button"
           onClick={() => {
             window.dispatchEvent(new Event('msavdo:primary-image-ready'));
-            setCurrentView('catalog');
-            setBrowsingCategoryId(null);
-            setIsCategoryBrowserOpen(true);
+            if (currentView === 'catalog' && searchInputRef.current) {
+              // Focus synchronously so iOS opens the keyboard inside the tap gesture.
+              searchInputRef.current.focus({ preventScroll: true });
+            } else {
+              setCurrentView('catalog');
+              window.setTimeout(() => searchInputRef.current?.focus({ preventScroll: true }), 60);
+            }
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
-          className="flex flex-col items-center gap-1 text-zinc-400"
+          className="flex min-h-12 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 transition-colors active:bg-zinc-800 text-zinc-300"
         >
-          <Search className="w-4 h-4" />
-          <span className="text-[10px] font-bold">{t('search')}</span>
+          <Search className="h-5 w-5" aria-hidden="true" />
+          <span className="max-w-full truncate text-[11px] font-bold leading-tight">{t('search')}</span>
         </button>
 
         <button
@@ -1686,14 +1967,14 @@ export default function App() {
             openVideoFeed();
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
-          className={`flex flex-col items-center gap-1 ${currentView === 'video' ? 'text-fuchsia-400' : 'text-zinc-400'}`}
-          aria-label={t('menuVideoFeed')}
+          aria-current={currentView === 'video' ? 'page' : undefined}
+          className={`flex min-h-12 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 transition-colors active:bg-zinc-800 ${currentView === 'video' ? 'text-fuchsia-400' : 'text-zinc-300'}`}
         >
-          <Video className="h-4 w-4" />
-          <span className="text-[10px] font-bold">{t('menuVideoFeed')}</span>
+          <Video className="h-5 w-5" aria-hidden="true" />
+          <span className="max-w-full truncate text-[11px] font-bold leading-tight">{t('menuVideoFeed')}</span>
         </button>
 
-        <div className="relative flex flex-col items-center gap-1">
+        <div className="relative flex min-w-0">
           {whatsAppHelpPopup && (
             <div className="absolute bottom-[calc(100%+0.75rem)] left-1/2 z-50 -translate-x-1/2">
               {whatsAppHelpPopup}
@@ -1703,62 +1984,70 @@ export default function App() {
             href={`https://wa.me/${whatsappPhone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent('Ассаламу Алайкум!')}`}
             target="_blank"
             rel="noreferrer"
-            className="flex flex-col items-center gap-1 text-emerald-400"
+            className="flex min-h-12 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 transition-colors active:bg-zinc-800 w-full text-emerald-400"
           >
-            <MessageCircle className="w-4 h-4" />
-            <span className="text-[10px] font-bold">{t('whatsapp')}</span>
+            <MessageCircle className="h-5 w-5" aria-hidden="true" />
+            <span className="max-w-full truncate text-[11px] font-bold leading-tight">{t('whatsapp')}</span>
           </a>
         </div>
 
         <button
+          type="button"
           onClick={() => setIsCartOpen(true)}
-          className="relative flex flex-col items-center gap-1 text-amber-400 font-bold"
+          aria-label={`${t('cart')}: ${totalCartCount}`}
+          aria-haspopup="dialog"
+          className="flex min-h-12 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 transition-colors active:bg-zinc-800 relative font-bold text-amber-400"
         >
-          <div className="relative">
-            <ShoppingBasket className="w-4 h-4" />
+          <span className="relative">
+            <ShoppingBasket className="h-5 w-5" aria-hidden="true" />
             {totalCartCount > 0 && (
-              <span key={totalCartCount} className="anim-pop absolute -top-1.5 -right-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#f4c542] px-0.5 text-[9px] font-black text-black">
+              <span key={totalCartCount} className="anim-pop absolute -top-1.5 -right-2.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#f4c542] px-1 text-[11px] font-black leading-none text-black ring-2 ring-black">
                 {totalCartCount}
               </span>
             )}
-          </div>
-          <span className="text-[10px] font-bold">{t('cart')}</span>
+          </span>
+          <span className="max-w-full truncate text-[11px] font-bold leading-tight">{t('cart')}</span>
         </button>
-      </div>
+      </nav>
 
       {/* ======================================================== */}
       {/* 5. ФУТЕР (ПРЕМИАЛЬНЫЙ ЖЕЛТО-ЧЕРНЫЙ БРЕНДИНГ + СКРЫТЫЙ СЛУЖЕБНЫЙ ВХОД) */}
       {/* ======================================================== */}
-      <footer className={`${currentView === 'video' ? 'hidden' : 'block'} mt-16 border-t-2 border-[#f4c542] bg-black pt-8 pb-24 text-white md:pb-8`}>
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-zinc-400">
+      <footer className={`${currentView === 'video' ? 'hidden' : 'block'} ${isLegalView ? 'mt-0' : 'mt-10'} border-t-2 border-[#f4c542] bg-black pt-8 pb-[calc(6rem+env(safe-area-inset-bottom))] text-white md:pb-8`}>
+        <div className="max-w-[1920px] mx-auto px-4 sm:px-4 lg:px-6 flex flex-col sm:flex-row items-center justify-between gap-5 text-xs leading-relaxed text-zinc-400">
           
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 text-center sm:text-left">
             <img 
               src={BRAND_LOGO_URL} 
-              alt="M.Savdo" 
-              className="w-7 h-7 rounded-lg object-cover border border-amber-400"
+              alt="" 
+              width={28}
+              height={28}
+              loading="lazy"
+              decoding="async"
+              className="w-7 h-7 shrink-0 rounded-lg object-cover border border-amber-400"
             />
             <div>
               <span className="font-black text-white">MSavdo</span> · Маркази Савдо · Сервис выкупа фабричных товаров
-              <span className="text-zinc-600 block sm:inline sm:ml-2">Instagram: <strong className="text-amber-400">@msavdo_official</strong></span>
+              <span className="text-zinc-400 block sm:inline sm:ml-2">Instagram: <strong className="text-amber-400">@msavdo_official</strong></span>
             </div>
           </div>
 
           <div className="flex flex-col items-center gap-4 sm:items-end">
-            <div className="flex items-center gap-5">
-            <a href="/catalog/1" className="hover:text-amber-400 transition-colors">
+            <div className="flex max-w-full flex-wrap items-center justify-center gap-x-1 gap-y-0 sm:justify-end">
+            <a href="/catalog/1" className="inline-flex min-h-11 items-center px-2 hover:text-amber-400 transition-colors">
               Каталог товаров
             </a>
             <button 
+              type="button"
               onClick={() => setCurrentView('rules')} 
-              className="hover:text-amber-400 transition-colors"
+              className="inline-flex min-h-11 items-center px-2 hover:text-amber-400 transition-colors"
             >
               {t('rules')}
             </button>
             <a
               href="/privacy"
               onClick={(event) => { event.preventDefault(); setCurrentView('privacy'); window.scrollTo(0, 0); }}
-              className="hover:text-amber-400 transition-colors"
+              className="inline-flex min-h-11 items-center px-2 hover:text-amber-400 transition-colors"
             >
               {t('privacy')}
             </a>
@@ -1766,18 +2055,20 @@ export default function App() {
               href={siteContent?.social?.instagram || 'https://instagram.com/msavdo_official'}
               target="_blank" 
               rel="noreferrer"
-              className="text-amber-400 hover:underline"
+              className="inline-flex min-h-11 items-center px-2 text-amber-400 hover:underline"
             >
               @msavdo_official
             </a>
             
             {/* Скрытый дискретный служебный вход: только для владельца магазина */}
             <button 
+              type="button"
               onClick={() => setCurrentView('admin')} 
-              className="text-zinc-600 hover:text-zinc-400 transition-colors p-1"
+              className="inline-flex h-11 w-11 items-center justify-center text-zinc-500 hover:text-zinc-300 transition-colors"
               title="Панель владельца"
+              aria-label="Панель владельца"
             >
-              <Lock className="w-3.5 h-3.5" />
+              <Lock className="w-4 h-4" aria-hidden="true" />
             </button>
             </div>
             <nav aria-label="Социальные сети M.Savdo" className="flex items-center gap-3">
@@ -1787,7 +2078,7 @@ export default function App() {
                 rel="noopener noreferrer"
                 aria-label="M.Savdo в Telegram"
                 title="Telegram"
-                className="rounded-full border border-zinc-700 p-2 text-zinc-300 transition hover:border-sky-400 hover:text-sky-400"
+                className="flex h-11 w-11 items-center justify-center rounded-full border border-zinc-700 text-zinc-300 transition hover:border-sky-400 hover:text-sky-400"
               >
                 <Send className="h-4 w-4" />
               </a>
@@ -1797,7 +2088,7 @@ export default function App() {
                 rel="noopener noreferrer"
                 aria-label="M.Savdo в Instagram"
                 title="Instagram"
-                className="rounded-full border border-zinc-700 p-2 text-zinc-300 transition hover:border-pink-400 hover:text-pink-400"
+                className="flex h-11 w-11 items-center justify-center rounded-full border border-zinc-700 text-zinc-300 transition hover:border-pink-400 hover:text-pink-400"
               >
                 <Instagram className="h-4 w-4" />
               </a>
@@ -1807,7 +2098,7 @@ export default function App() {
                 rel="noopener noreferrer"
                 aria-label="M.Savdo на YouTube"
                 title="YouTube"
-                className="rounded-full border border-zinc-700 p-2 text-zinc-300 transition hover:border-red-500 hover:text-red-500"
+                className="flex h-11 w-11 items-center justify-center rounded-full border border-zinc-700 text-zinc-300 transition hover:border-red-500 hover:text-red-500"
               >
                 <Youtube className="h-4 w-4" />
               </a>

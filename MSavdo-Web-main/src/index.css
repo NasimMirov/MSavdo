@@ -11,7 +11,6 @@
   --leaf: #1f6b3a;
   --surface-glass: rgba(255, 255, 255, 0.78);
   --surface-glass-strong: rgba(255, 255, 255, 0.9);
-  --backdrop-veil: linear-gradient(180deg, rgba(250, 252, 248, 0.8) 0%, rgba(250, 252, 248, 0.88) 45%, rgba(250, 252, 248, 0.94) 100%);
 }
 
 html {
@@ -22,35 +21,29 @@ html {
 html[data-theme="dark"] {
   --surface-glass: rgba(10, 14, 11, 0.72);
   --surface-glass-strong: rgba(12, 16, 13, 0.9);
-  --backdrop-veil: linear-gradient(180deg, rgba(0, 0, 0, 0.35) 0%, rgba(0, 0, 0, 0.55) 55%, rgba(0, 0, 0, 0.72) 100%);
 }
 
-/* Page backdrop: pre-blurred photos (no CSS blur, cheap on phones). */
+/* Page backdrop: the same leaf photo in light and dark themes, its lighting untouched. */
 .site-backdrop {
   position: fixed;
   inset: 0;
   z-index: -1;
   pointer-events: none;
-  background-color: #f3f6f1;
-  background-image: var(--backdrop-veil), url("/backgrounds/page-light-tall.webp");
+  background-color: #0b2a17;
+  background-image: url("/backgrounds/leaves-tall.webp");
   background-size: cover;
   background-position: center;
   animation: backdrop-in 900ms ease-out both;
 }
-@media (min-aspect-ratio: 1/1) {
-  .site-backdrop { background-image: var(--backdrop-veil), url("/backgrounds/page-light-wide.webp"); }
-}
-html[data-theme="dark"] .site-backdrop {
-  background-color: #030604;
-  background-image: var(--backdrop-veil), url("/backgrounds/page-dark-tall.webp");
-}
-@media (min-aspect-ratio: 1/1) {
-  html[data-theme="dark"] .site-backdrop { background-image: var(--backdrop-veil), url("/backgrounds/page-dark-wide.webp"); }
+@media (min-aspect-ratio: 3/4) {
+  .site-backdrop { background-image: url("/backgrounds/leaves-wide.webp"); }
 }
 .site-backdrop[data-surface="admin"] {
+  background-color: #f3f6f1;
   background-image: linear-gradient(rgba(248, 250, 247, 0.86), rgba(248, 250, 247, 0.92)), url("/backgrounds/admin-light.webp");
 }
 html[data-theme="dark"] .site-backdrop[data-surface="admin"] {
+  background-color: #030604;
   background-image: linear-gradient(rgba(0, 0, 0, 0.5), rgba(0, 0, 0, 0.7)), url("/backgrounds/admin-dark.webp");
 }
 @keyframes backdrop-in {
@@ -181,10 +174,30 @@ html[data-theme="dark"] .menu-field {
 
 /* Menu drawer photo. */
 .menu-photo {
-  background-color: #050805;
-  background-image: linear-gradient(180deg, rgba(0, 0, 0, 0.42) 0%, rgba(0, 0, 0, 0.7) 60%, rgba(0, 0, 0, 0.82) 100%), url("/backgrounds/menu.webp");
+  background-color: #0b2a17;
+  background-image: linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, 0.18) 55%, rgba(0, 0, 0, 0.38) 100%), url("/backgrounds/leaves-tall.webp");
   background-size: cover;
   background-position: center;
+}
+
+/* Category sheet body: the same leaf photo as the page, tiles sit on it as frosted cards. */
+.leaf-surface {
+  background-color: #0b2a17;
+  background-image: url("/backgrounds/leaves-tall.webp");
+  background-size: cover;
+  background-position: center;
+}
+
+/* App-like touch behaviour: no pinch/double-tap page zoom, no rubber-band or pull-to-refresh jump. */
+html {
+  touch-action: pan-x pan-y;
+  overscroll-behavior-y: none;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+body {
+  overscroll-behavior-y: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .product-sale-price {
@@ -354,13 +367,14 @@ body {
   --text-6xl: calc(3.75rem * 1.03);
 }
 
-#root [class~="text-[7px]"] { font-size: 7.21px; }
-#root [class~="text-[8px]"] { font-size: 8.24px; }
-#root [class~="text-[9px]"] { font-size: 9.27px; }
-#root [class~="text-[10px]"] { font-size: 10.3px; }
-#root [class~="text-[11px]"] { font-size: 11.33px; }
-#root [class~="text-[12px]"] { font-size: 12.36px; }
-#root [class~="text-[17px]"] { font-size: 17.51px; }
+/* Responsive variants (sm:text-xs …) must still win, so elements that have one are left alone. */
+#root [class~="text-[7px]"]:not([class*="sm:text-"], [class*="md:text-"], [class*="lg:text-"]) { font-size: 7.21px; }
+#root [class~="text-[8px]"]:not([class*="sm:text-"], [class*="md:text-"], [class*="lg:text-"]) { font-size: 8.24px; }
+#root [class~="text-[9px]"]:not([class*="sm:text-"], [class*="md:text-"], [class*="lg:text-"]) { font-size: 9.27px; }
+#root [class~="text-[10px]"]:not([class*="sm:text-"], [class*="md:text-"], [class*="lg:text-"]) { font-size: 10.3px; }
+#root [class~="text-[11px]"]:not([class*="sm:text-"], [class*="md:text-"], [class*="lg:text-"]) { font-size: 11.33px; }
+#root [class~="text-[12px]"]:not([class*="sm:text-"], [class*="md:text-"], [class*="lg:text-"]) { font-size: 12.36px; }
+#root [class~="text-[17px]"]:not([class*="sm:text-"], [class*="md:text-"], [class*="lg:text-"]) { font-size: 17.51px; }
 
 @media (prefers-reduced-motion: reduce) {
   *,

@@ -336,39 +336,39 @@ export const RulesView: React.FC<RulesViewProps> = ({ onBack, onOpenCart }) => {
   );
 
   return (
-    <div className="mx-auto max-w-4xl py-4">
-      <div className="mb-4 flex items-center justify-between gap-3">
-        <button
-          type="button"
-          onClick={onBack}
-          className="inline-flex min-h-10 items-center gap-2 rounded-full border border-slate-200 bg-white/80 px-3.5 text-sm font-semibold text-slate-700 backdrop-blur transition hover:border-[#e2ac1c] hover:text-slate-900"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          <span>{t('backToCatalog')}</span>
-        </button>
-        {onOpenCart && (
-          <button
-            type="button"
-            onClick={onOpenCart}
-            className="inline-flex min-h-10 items-center gap-2 rounded-full bg-black px-3.5 text-xs font-bold text-[#f4c542] shadow-sm transition hover:bg-slate-900"
-          >
-            <ShoppingBasket className="h-4 w-4" />
-            <span>{t('goToCart')}</span>
-          </button>
-        )}
-      </div>
-
-      <article className="anim-rise overflow-hidden rounded-3xl border border-slate-200/80 bg-white/90 shadow-[0_20px_50px_-30px_rgba(10,40,20,0.55)] backdrop-blur">
-        <header className="bg-black px-5 py-5 text-white sm:px-8 sm:py-7">
+    <div className="anim-rise flex w-full flex-1 flex-col bg-white">
+      <header className="border-b-2 border-[#f4c542] bg-black text-white">
+        <div className="mx-auto w-full max-w-4xl px-4 pb-6 pt-3 sm:px-8 sm:pb-9 sm:pt-5">
+          <div className="mb-5 flex items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex min-h-10 items-center gap-2 rounded-full border border-white/20 bg-white/10 px-3.5 text-sm font-semibold text-white transition hover:border-[#f4c542] hover:text-[#f4c542]"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span>{t('backToCatalog')}</span>
+            </button>
+            {onOpenCart && (
+              <button
+                type="button"
+                onClick={onOpenCart}
+                className="inline-flex min-h-10 items-center gap-2 rounded-full bg-[#f4c542] px-3.5 text-xs font-bold text-black shadow-sm transition hover:bg-[#ffd75e]"
+              >
+                <ShoppingBasket className="h-4 w-4" />
+                <span>{t('goToCart')}</span>
+              </button>
+            )}
+          </div>
           <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-[#f4c542]">
             <ShieldCheck className="h-4 w-4" />
             <span>{copy.label}</span>
           </div>
           <h1 className="font-heading text-xl font-extrabold leading-tight tracking-tight sm:text-2xl">{copy.title}</h1>
           <p className="mt-1.5 text-xs text-white/60">{copy.edition}</p>
-        </header>
+        </div>
+      </header>
 
-        <div className="space-y-6 p-5 sm:p-8">
+      <div className="mx-auto w-full max-w-4xl space-y-6 px-4 py-6 sm:px-8 sm:py-10">
           {siteRules?.body && (
             <section className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4 text-sm leading-relaxed text-slate-700">
               <h2 className="mb-1 font-bold text-slate-900">{siteRules.title}</h2>
@@ -408,8 +408,7 @@ export const RulesView: React.FC<RulesViewProps> = ({ onBack, onOpenCart }) => {
               {copy.button}
             </button>
           </footer>
-        </div>
-      </article>
+      </div>
     </div>
   );
 };

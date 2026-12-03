@@ -141,6 +141,21 @@ const translations = {
     menuRules: 'Правила сервиса',
     menuFaq: 'Частые вопросы',
     menuVideoFeed: 'Видео-лента',
+    searchCategories: 'Категории',
+    searchProductsSection: 'Товары',
+    searchSeeAll: 'Показать все результаты',
+    recentSearches: 'Недавние запросы',
+    clearRecent: 'Очистить',
+    searchCorrected: 'Ничего не нашлось точно. Показаны результаты по запросу',
+    voiceSearch: 'Голосовой поиск',
+    listening: 'Говорите…',
+    chooseOrderVariant: 'Выберите вариант',
+    orderVariantHint: 'Цена зависит от цвета и размера',
+    confirmOrder: 'Оформить',
+    rateProduct: 'Ваша оценка',
+    ratingOutOf: 'из 5',
+    stockLeft: 'в наличии',
+    relatedProductsTitle: 'Похожие товары',
   },
   tg: {
     searchProducts: 'Ҷустуҷӯи мол',
@@ -279,6 +294,21 @@ const translations = {
     menuRules: 'Қоидаҳои хизматрасонӣ',
     menuFaq: 'Саволҳои зиёд додашаванда',
     menuVideoFeed: 'Навори видеоӣ',
+    searchCategories: 'Категорияҳо',
+    searchProductsSection: 'Молҳо',
+    searchSeeAll: 'Ҳамаи натиҷаҳо',
+    recentSearches: 'Ҷустуҷӯҳои охирин',
+    clearRecent: 'Тоза кардан',
+    searchCorrected: 'Мувофиқи дақиқ ёфт нашуд. Натиҷаҳо барои',
+    voiceSearch: 'Ҷустуҷӯи овозӣ',
+    listening: 'Гап занед…',
+    chooseOrderVariant: 'Вариантро интихоб кунед',
+    orderVariantHint: 'Нарх аз ранг ва андоза вобаста аст',
+    confirmOrder: 'Фармоиш додан',
+    rateProduct: 'Баҳои шумо',
+    ratingOutOf: 'аз 5',
+    stockLeft: 'дар анбор',
+    relatedProductsTitle: 'Молҳои монанд',
   },
   en: {
     searchProducts: 'Search products',
@@ -417,6 +447,21 @@ const translations = {
     menuRules: 'Service rules',
     menuFaq: 'Frequently asked questions',
     menuVideoFeed: 'Video feed',
+    searchCategories: 'Categories',
+    searchProductsSection: 'Products',
+    searchSeeAll: 'Show all results',
+    recentSearches: 'Recent searches',
+    clearRecent: 'Clear',
+    searchCorrected: 'No exact match. Showing results for',
+    voiceSearch: 'Voice search',
+    listening: 'Listening…',
+    chooseOrderVariant: 'Choose an option',
+    orderVariantHint: 'The price depends on color and size',
+    confirmOrder: 'Place order',
+    rateProduct: 'Your rating',
+    ratingOutOf: 'of 5',
+    stockLeft: 'in stock',
+    relatedProductsTitle: 'Similar products',
   },
 } as const;
 
@@ -461,8 +506,14 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     document.documentElement.lang = language;
-    document.documentElement.dataset.theme = resolveTheme(theme);
+    const resolvedTheme = resolveTheme(theme);
+    document.documentElement.dataset.theme = resolvedTheme;
     document.documentElement.dataset.themePreference = theme;
+    document.documentElement.style.colorScheme = resolvedTheme;
+    // Keep the browser's address-bar colour in step with the chosen theme, not only the OS one.
+    document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach((meta) => {
+      meta.content = resolvedTheme === 'dark' ? '#0b0b0c' : '#f4c542';
+    });
     try {
       localStorage.setItem('msavdo_language', language);
       localStorage.setItem('msavdo_theme', theme);
@@ -474,7 +525,14 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (theme !== 'system') return;
     const media = window.matchMedia('(prefers-color-scheme: dark)');
-    const update = () => { document.documentElement.dataset.theme = resolveTheme('system'); };
+    const update = () => {
+      const resolvedTheme = resolveTheme('system');
+      document.documentElement.dataset.theme = resolvedTheme;
+      document.documentElement.style.colorScheme = resolvedTheme;
+      document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach((meta) => {
+        meta.content = resolvedTheme === 'dark' ? '#0b0b0c' : '#f4c542';
+      });
+    };
     media.addEventListener('change', update);
     return () => media.removeEventListener('change', update);
   }, [theme]);

@@ -90,7 +90,7 @@ export const ProductShareButton: React.FC<ProductShareButtonProps> = ({
         aria-label={t('shareProduct')}
         aria-expanded={isOpen}
         title={t('shareProduct')}
-        className="flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-white/95 text-slate-700 shadow-md transition hover:bg-amber-400 hover:text-slate-950 active:scale-95"
+        className="flex h-11 w-11 items-center justify-center rounded-full border border-slate-200 bg-white/95 text-slate-700 shadow-md transition hover:bg-amber-400 hover:text-slate-950 active:scale-95"
       >
         {copied ? <Check className="h-4 w-4 text-emerald-600" /> : <Share2 className="h-4 w-4" />}
       </button>
