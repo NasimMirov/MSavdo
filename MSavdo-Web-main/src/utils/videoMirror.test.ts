@@ -27,13 +27,15 @@ test('retries back off up to once a day', () => {
 
 test('light copies are made only for heavy videos', async () => {
   const { needsLiteVideo, videoLiteKey, liteVideoFfmpegArgs } = await import('./videoMirror.ts');
-  assert.equal(videoLiteKey('v/0123456789abcdef0123456789abcdef.mp4'), 'v/0123456789abcdef0123456789abcdef-lite.mp4');
+  assert.equal(videoLiteKey('v/0123456789abcdef0123456789abcdef.mp4', 1), 'v/0123456789abcdef0123456789abcdef-lite.mp4');
+  assert.equal(videoLiteKey('v/0123456789abcdef0123456789abcdef.mp4'), 'v/0123456789abcdef0123456789abcdef-360.mp4');
   assert.equal(needsLiteVideo({ bitRate: 2_000_000, width: 720, height: 1280 }), true);
-  assert.equal(needsLiteVideo({ bitRate: 800_000, width: 1280, height: 720 }), true);
-  assert.equal(needsLiteVideo({ bitRate: 800_000, width: 480, height: 854 }), false);
-  assert.equal(needsLiteVideo({ bitRate: 384_000, width: 720, height: 720 }), false);
-  assert.equal(needsLiteVideo({ bitRate: 0, width: 720, height: 720 }), false);
+  assert.equal(needsLiteVideo({ bitRate: 600_000, width: 480, height: 854 }), true);
+  assert.equal(needsLiteVideo({ bitRate: 384_000, width: 720, height: 720 }), true);
+  assert.equal(needsLiteVideo({ bitRate: 300_000, width: 360, height: 640 }), false);
+  assert.equal(needsLiteVideo({ bitRate: 0, width: 360, height: 640 }), false);
   const args = liteVideoFfmpegArgs('in.mp4', 'out.mp4');
   assert.equal(args.at(-1), 'out.mp4');
   assert.ok(args.includes('+faststart'));
+  assert.ok(args.some((arg) => arg.includes('min(360')));
 });

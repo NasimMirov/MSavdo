@@ -12,10 +12,10 @@ export function videoSourceCandidates(item: { src: string; source?: string }, pr
   return [...new Set(candidates.filter(Boolean))];
 }
 
-/** The active and the next video buffer fully; neighbours further away only load their header. */
+/** The active and the next two videos buffer fully (360p copies are small); the ones around only load their header. */
 export function videoPreload(index: number, activeIndex: number): 'auto' | 'metadata' | 'none' {
-  if (index === activeIndex || index === activeIndex + 1) return 'auto';
-  if (index === activeIndex + 2 || index === activeIndex - 1) return 'metadata';
+  if (index >= activeIndex && index <= activeIndex + 2) return 'auto';
+  if (index === activeIndex + 3 || index === activeIndex - 1) return 'metadata';
   return 'none';
 }
 

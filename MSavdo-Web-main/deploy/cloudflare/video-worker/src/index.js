@@ -7,7 +7,7 @@
 //   DELETE /object?key=...     remove a copy of a deleted product video (server only)
 
 const ALLOWED_SOURCE_HOSTS = ['alicdn.com', 'taobao.com', 'tbcdn.cn', '1688.com', 'tmall.com', 'alibaba.com', 'aliyuncs.com'];
-const KEY_RE = /^v\/[a-f0-9]{32}(-lite)?\.mp4$/;
+const KEY_RE = /^v\/[a-f0-9]{32}(-lite|-360)?\.mp4$/;
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
 const SOURCE_HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36',
@@ -68,9 +68,13 @@ async function serveVideo(request, env, key) {
   let status = 200;
   let length = object.size;
   if (object.range && request.headers.has('Range')) {
+    // R2 may report every field of the range, some of them undefined, so check the numbers themselves.
+    // A broken Content-Range (e.g. "NaN-NaN") makes Safari on iPhone refuse the video.
     const range = object.range;
-    const offset = 'suffix' in range ? object.size - range.suffix : (range.offset || 0);
-    length = 'suffix' in range ? range.suffix : (range.length ?? object.size - offset);
+    const offset = typeof range.suffix === 'number'
+      ? Math.max(0, object.size - range.suffix)
+      : (typeof range.offset === 'number' ? range.offset : 0);
+    length = typeof range.length === 'number' ? range.length : object.size - offset;
     headers.set('Content-Range', `bytes ${offset}-${offset + length - 1}/${object.size}`);
     status = 206;
   }

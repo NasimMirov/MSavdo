@@ -13,7 +13,7 @@ test('direct CDN link first, then the original link, then the proxy', () => {
 });
 
 test('the active and next video buffer, farther neighbours only load metadata', () => {
-  assert.deepEqual([3, 4, 5, 6, 7, 8].map((index) => videoPreload(index, 5)), ['none', 'metadata', 'auto', 'auto', 'metadata', 'none']);
+  assert.deepEqual([3, 4, 5, 6, 7, 8, 9].map((index) => videoPreload(index, 5)), ['none', 'metadata', 'auto', 'auto', 'auto', 'metadata', 'none']);
 });
 
 test('preconnect origins are unique', () => {

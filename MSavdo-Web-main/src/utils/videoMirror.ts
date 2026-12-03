@@ -30,28 +30,37 @@ export function nextVideoMirrorAttemptAt(attempts: number, now = Date.now()): nu
   return now + delay;
 }
 
-/** Light copy for slow connections, stored next to the full copy. */
-export function videoLiteKey(key: string): string {
-  return key.replace(/\.mp4$/, '-lite.mp4');
+/**
+ * Light copies for phones on slow mobile internet. Bump the version when the
+ * encoding changes: the server then remakes every copy under a new name, so
+ * no browser or CDN keeps playing the old file.
+ *   1 — 480p, about 0.6 Mbit/s ("-lite.mp4")
+ *   2 — 360p, about 0.35 Mbit/s ("-360.mp4")
+ */
+export const LITE_VIDEO_VERSION = 2;
+
+export function videoLiteKey(key: string, version = LITE_VIDEO_VERSION): string {
+  return key.replace(/\.mp4$/, version <= 1 ? '-lite.mp4' : '-360.mp4');
 }
 
 /** A light copy is only worth making when the original is heavy for a slow line. */
 export function needsLiteVideo(info: { bitRate: number; width: number; height: number }): boolean {
   const shortSide = Math.min(info.width || 0, info.height || 0);
-  if (!info.bitRate || info.bitRate <= 700_000) return false;
-  return info.bitRate > 900_000 || shortSide > 540;
+  if (!info.bitRate) return shortSide > 400;
+  return info.bitRate > 450_000 || shortSide > 400;
 }
 
-/** ffmpeg arguments: 480p on the short side, about 0.6 Mbit/s, keyframe every 2 s, playable while loading. */
+/** ffmpeg arguments: 360p on the short side, about 0.35 Mbit/s, at most 30 fps, keyframe every 2 s, playable while loading. */
 export function liteVideoFfmpegArgs(input: string, output: string): string[] {
   return [
     '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
     '-i', input,
     '-map', '0:v:0', '-map', '0:a:0?',
-    '-vf', "scale=w='if(gte(iw,ih),-2,min(480,iw))':h='if(gte(iw,ih),min(480,ih),-2)'",
+    '-vf', "scale=w='if(gte(iw,ih),-2,min(360,iw))':h='if(gte(iw,ih),min(360,ih),-2)'",
+    '-fpsmax', '30',
     '-c:v', 'libx264', '-preset', 'veryfast', '-profile:v', 'main', '-pix_fmt', 'yuv420p',
-    '-crf', '28', '-maxrate', '600k', '-bufsize', '1200k', '-g', '48', '-keyint_min', '24',
-    '-c:a', 'aac', '-b:a', '64k', '-ac', '2',
+    '-crf', '30', '-maxrate', '380k', '-bufsize', '760k', '-g', '48', '-keyint_min', '24',
+    '-c:a', 'aac', '-b:a', '48k', '-ac', '1',
     '-threads', '1', '-movflags', '+faststart',
     output,
   ];

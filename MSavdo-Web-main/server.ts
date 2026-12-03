@@ -22,7 +22,7 @@ import { normalizeImportVariants } from './src/utils/importVariants.js';
 import { importVariantInstructions } from './src/utils/importAiPrompt.js';
 import { calculatePromotions } from './src/utils/promotions.js';
 import { shuffleVideoItems } from './src/utils/videoShuffle.js';
-import { isMirrorableVideoUrl, liteVideoFfmpegArgs, needsLiteVideo, nextVideoMirrorAttemptAt, videoLiteKey, videoMirrorKey, videoMirrorPublicUrl } from './src/utils/videoMirror.js';
+import { isMirrorableVideoUrl, LITE_VIDEO_VERSION, liteVideoFfmpegArgs, needsLiteVideo, nextVideoMirrorAttemptAt, videoLiteKey, videoMirrorKey, videoMirrorPublicUrl } from './src/utils/videoMirror.js';
 import type { Promotion } from './src/utils/promotions.js';
 import { requestTokenPlanChat, requestTokenPlanSuggestion } from './src/utils/tokenPlan.js';
 import { proofreadDescriptionSegments } from './src/utils/descriptionProofread.js';
@@ -6711,9 +6711,14 @@ for (const column of [
   'lite_attempts INTEGER NOT NULL DEFAULT 0',
   'lite_next_at INTEGER NOT NULL DEFAULT 0',
   'lite_error TEXT',
+  // R2 name of the light copy that is played now, and the encoding version it was checked with.
+  'lite_key TEXT',
+  'lite_version INTEGER NOT NULL DEFAULT 0',
 ]) {
   try { db.exec(`ALTER TABLE video_mirrors ADD COLUMN ${column}`); } catch { /* column already exists */ }
 }
+// Copies made before lite_key existed were 480p "-lite.mp4" files.
+db.exec("UPDATE video_mirrors SET lite_key = replace(object_key, '.mp4', '-lite.mp4') WHERE lite_status = 'done' AND lite_key IS NULL");
 
 const VIDEO_CDN_BASE_URL = (process.env.VIDEO_CDN_BASE_URL || '').trim().replace(/\/+$/, '');
 const VIDEO_MIRROR_WORKER_URL = (process.env.VIDEO_MIRROR_WORKER_URL || '').trim().replace(/\/+$/, '');
@@ -6722,10 +6727,9 @@ const isVideoMirrorEnabled = Boolean(VIDEO_CDN_BASE_URL && VIDEO_MIRROR_WORKER_U
 const mirroredVideoUrls = new Map<string, string>();
 
 if (isVideoMirrorEnabled) {
-  const doneMirrors = db.prepare("SELECT source_url, object_key, lite_status FROM video_mirrors WHERE status = 'done'").all() as Array<{ source_url: string; object_key: string; lite_status: string }>;
+  const doneMirrors = db.prepare("SELECT source_url, object_key, lite_key FROM video_mirrors WHERE status = 'done'").all() as Array<{ source_url: string; object_key: string; lite_key: string | null }>;
   for (const row of doneMirrors) {
-    const key = row.lite_status === 'done' ? videoLiteKey(row.object_key) : row.object_key;
-    mirroredVideoUrls.set(row.source_url, videoMirrorPublicUrl(VIDEO_CDN_BASE_URL, key));
+    mirroredVideoUrls.set(row.source_url, videoMirrorPublicUrl(VIDEO_CDN_BASE_URL, row.lite_key || row.object_key));
   }
 }
 
@@ -6799,7 +6803,21 @@ function availableMemoryMb(): number {
   }
 }
 
-async function makeLiteVideo(row: { source_url: string; object_key: string; lite_attempts: number }): Promise<void> {
+/** Switch playback to the new light copy (or to the full copy when null) and drop the previous light file. */
+async function useLiteCopy(row: { source_url: string; object_key: string; lite_key: string | null }, liteKey: string | null): Promise<void> {
+  db.prepare('UPDATE video_mirrors SET lite_status = ?, lite_key = ?, lite_version = ?, lite_attempts = 0, lite_error = NULL WHERE source_url = ?')
+    .run(liteKey ? 'done' : 'skip', liteKey, LITE_VIDEO_VERSION, row.source_url);
+  mirroredVideoUrls.set(row.source_url, videoMirrorPublicUrl(VIDEO_CDN_BASE_URL, liteKey || row.object_key));
+  if (row.lite_key && row.lite_key !== liteKey) {
+    try {
+      await callVideoWorker(`/object?key=${encodeURIComponent(row.lite_key)}`, { method: 'DELETE' });
+    } catch (error) {
+      console.warn('[Video mirror] old light copy', row.lite_key, error instanceof Error ? error.message : error);
+    }
+  }
+}
+
+async function makeLiteVideo(row: { source_url: string; object_key: string; lite_attempts: number; lite_key: string | null }): Promise<void> {
   const fullUrl = videoMirrorPublicUrl(VIDEO_CDN_BASE_URL, row.object_key);
   const tempFile = path.join(os.tmpdir(), `msavdo-lite-${crypto.randomUUID()}.mp4`);
   try {
@@ -6812,20 +6830,19 @@ async function makeLiteVideo(row: { source_url: string; object_key: string; lite
       height: Number(probe?.streams?.[0]?.height) || 0,
     };
     if (!needsLiteVideo(info)) {
-      db.prepare("UPDATE video_mirrors SET lite_status = 'skip', lite_error = NULL WHERE source_url = ?").run(row.source_url);
+      await useLiteCopy(row, null);
       return;
     }
     await runMediaTool('ffmpeg', liteVideoFfmpegArgs(fullUrl, tempFile), 15 * 60_000);
     const lite = await fs.promises.readFile(tempFile);
     const fullSize = (db.prepare('SELECT size_bytes FROM video_mirrors WHERE source_url = ?').get(row.source_url) as { size_bytes: number | null } | undefined)?.size_bytes || 0;
     if (fullSize && lite.length >= fullSize * 0.8) {
-      db.prepare("UPDATE video_mirrors SET lite_status = 'skip', lite_error = NULL WHERE source_url = ?").run(row.source_url);
+      await useLiteCopy(row, null);
       return;
     }
     const liteKey = videoLiteKey(row.object_key);
     await callVideoWorker(`/object?key=${encodeURIComponent(liteKey)}`, { method: 'PUT', body: lite });
-    db.prepare("UPDATE video_mirrors SET lite_status = 'done', lite_error = NULL WHERE source_url = ?").run(row.source_url);
-    mirroredVideoUrls.set(row.source_url, videoMirrorPublicUrl(VIDEO_CDN_BASE_URL, liteKey));
+    await useLiteCopy(row, liteKey);
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
       ffmpegAvailable = false;
@@ -6866,14 +6883,14 @@ async function runVideoMirrorPass(): Promise<void> {
     for (const src of active) register.run(src, videoMirrorKey(src), now);
 
     // Deleted products (soft-deleted ones keep their copy so a restore plays at once).
-    const stored = db.prepare('SELECT source_url, object_key, status FROM video_mirrors').all() as Array<{ source_url: string; object_key: string; status: string }>;
+    const stored = db.prepare('SELECT source_url, object_key, status, lite_key FROM video_mirrors').all() as Array<{ source_url: string; object_key: string; status: string; lite_key: string | null }>;
     const forget = db.prepare('DELETE FROM video_mirrors WHERE source_url = ?');
     for (const row of stored) {
       if (referenced.has(row.source_url)) continue;
       try {
         if (row.status === 'done') {
           await callVideoWorker(`/object?key=${encodeURIComponent(row.object_key)}`, { method: 'DELETE' });
-          await callVideoWorker(`/object?key=${encodeURIComponent(videoLiteKey(row.object_key))}`, { method: 'DELETE' });
+          if (row.lite_key) await callVideoWorker(`/object?key=${encodeURIComponent(row.lite_key)}`, { method: 'DELETE' });
         }
         forget.run(row.source_url);
         mirroredVideoUrls.delete(row.source_url);
@@ -6890,8 +6907,9 @@ async function runVideoMirrorPass(): Promise<void> {
 
     // Light copies, a few per pass, one at a time, only when the server has memory to spare.
     if (ffmpegAvailable) {
-      const liteDue = db.prepare("SELECT source_url, object_key, lite_attempts FROM video_mirrors WHERE status = 'done' AND lite_status IN ('pending', 'failed') AND lite_next_at <= ? ORDER BY lite_attempts ASC, updated_at DESC LIMIT 5")
-        .all(Date.now()) as Array<{ source_url: string; object_key: string; lite_attempts: number }>;
+      // New videos first (no light copy yet), then remakes of copies from an older encoding.
+      const liteDue = db.prepare("SELECT source_url, object_key, lite_attempts, lite_key FROM video_mirrors WHERE status = 'done' AND lite_version < ? AND lite_next_at <= ? ORDER BY lite_key IS NOT NULL, lite_attempts ASC, updated_at DESC LIMIT 5")
+        .all(LITE_VIDEO_VERSION, Date.now()) as Array<{ source_url: string; object_key: string; lite_attempts: number; lite_key: string | null }>;
       for (const row of liteDue) {
         if (!ffmpegAvailable || availableMemoryMb() < 120) break;
         if (active.has(row.source_url)) await makeLiteVideo(row);
