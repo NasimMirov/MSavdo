@@ -6940,7 +6940,7 @@ if (isVideoMirrorEnabled) {
 
 // --- Instagram Reels from product videos: one click in the admin panel ---
 // The Reel is made from the R2 copy and kept in a temporary file only while Instagram downloads it.
-db.exec(`CREATE TABLE IF NOT EXISTS instagram_reels (
+db.exec(`CREATE TABLE IF NOT EXISTS instagram_reel_posts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   product_id INTEGER NOT NULL,
   source_url TEXT NOT NULL UNIQUE,
@@ -7048,7 +7048,7 @@ async function publishInstagramReel(row: InstagramReelRow): Promise<void> {
     await runMediaTool('ffmpeg', reelFfmpegArgs(input, file, info), 20 * 60_000);
     if ((await fs.promises.stat(file)).size > 300 * 1024 * 1024) throw new Error('Ролик получился больше 300 МБ, Instagram его не примет.');
     servedReelFiles.set(fileToken, file);
-    db.prepare("UPDATE instagram_reels SET status = 'processing', updated_at = ? WHERE id = ?").run(Date.now(), row.id);
+    db.prepare("UPDATE instagram_reel_posts SET status = 'processing', updated_at = ? WHERE id = ?").run(Date.now(), row.id);
 
     const container = await instagramRequest(`/${encodeURIComponent(userId)}/media`, 'POST', {
       media_type: 'REELS',
@@ -7083,7 +7083,7 @@ async function publishInstagramReel(row: InstagramReelRow): Promise<void> {
       const media = await instagramRequest(`/${encodeURIComponent(mediaId)}`, 'GET', { fields: 'permalink', access_token: token }).catch(() => ({} as Record<string, unknown>));
       permalink = typeof media.permalink === 'string' ? media.permalink : '';
     }
-    db.prepare("UPDATE instagram_reels SET status = 'published', media_id = ?, permalink = ?, error = NULL, updated_at = ? WHERE id = ?")
+    db.prepare("UPDATE instagram_reel_posts SET status = 'published', media_id = ?, permalink = ?, error = NULL, updated_at = ? WHERE id = ?")
       .run(mediaId, permalink || null, Date.now(), row.id);
   } finally {
     servedReelFiles.delete(fileToken);
@@ -7093,13 +7093,13 @@ async function publishInstagramReel(row: InstagramReelRow): Promise<void> {
 
 async function processReelQueue(): Promise<void> {
   if (reelWorkerRunning || liteVideoRunning || !ffmpegAvailable || Date.now() < reelWorkerBlockedUntil) return;
-  const row = db.prepare("SELECT id, product_id, source_url, queued_at FROM instagram_reels WHERE status = 'queued' ORDER BY queued_at LIMIT 1")
+  const row = db.prepare("SELECT id, product_id, source_url, queued_at FROM instagram_reel_posts WHERE status = 'queued' ORDER BY queued_at LIMIT 1")
     .get() as InstagramReelRow | undefined;
   // A Reel waits in the queue while the server is short of memory.
   if (!row || availableMemoryMb() < 200) return;
   reelWorkerRunning = true;
   try {
-    const claim = db.prepare("UPDATE instagram_reels SET status = 'rendering', error = NULL, updated_at = ? WHERE id = ? AND status = 'queued'").run(Date.now(), row.id);
+    const claim = db.prepare("UPDATE instagram_reel_posts SET status = 'rendering', error = NULL, updated_at = ? WHERE id = ? AND status = 'queued'").run(Date.now(), row.id);
     if (claim.changes !== 1) return;
     try {
       await publishInstagramReel(row);
@@ -7108,7 +7108,7 @@ async function processReelQueue(): Promise<void> {
       if (missingTool) ffmpegAvailable = false;
       const message = missingTool ? 'На сервере нет ffmpeg.' : reelErrorText(error);
       if (/2207051/.test(message)) reelWorkerBlockedUntil = Date.now() + reelSpamPauseMs;
-      db.prepare('UPDATE instagram_reels SET status = ?, error = ?, updated_at = ? WHERE id = ?')
+      db.prepare('UPDATE instagram_reel_posts SET status = ?, error = ?, updated_at = ? WHERE id = ?')
         .run(error instanceof InstagramReelUncertainError ? 'uncertain' : 'failed', message.slice(0, 1000), Date.now(), row.id);
       console.warn('[Instagram Reel]', row.product_id, message.slice(0, 300));
     }
@@ -7118,9 +7118,9 @@ async function processReelQueue(): Promise<void> {
 }
 
 // After a restart: a Reel that was being made is made again. One that was with Instagram is looked up.
-db.prepare("UPDATE instagram_reels SET status = 'queued', updated_at = ? WHERE status = 'rendering'").run(Date.now());
+db.prepare("UPDATE instagram_reel_posts SET status = 'queued', updated_at = ? WHERE status = 'rendering'").run(Date.now());
 setTimeout(async () => {
-  const stuck = db.prepare("SELECT r.id, r.queued_at, p.title FROM instagram_reels r JOIN products p ON p.id = r.product_id WHERE r.status = 'processing'")
+  const stuck = db.prepare("SELECT r.id, r.queued_at, p.title FROM instagram_reel_posts r JOIN products p ON p.id = r.product_id WHERE r.status = 'processing'")
     .all() as Array<{ id: number; queued_at: number; title: string }>;
   for (const reel of stuck) {
     let found: { id: string; permalink: string } | null = null;
@@ -7130,10 +7130,10 @@ setTimeout(async () => {
       checked = true;
     } catch { /* Instagram unreachable: the admin checks by hand */ }
     if (found) {
-      db.prepare("UPDATE instagram_reels SET status = 'published', media_id = ?, permalink = ?, error = NULL, updated_at = ? WHERE id = ?")
+      db.prepare("UPDATE instagram_reel_posts SET status = 'published', media_id = ?, permalink = ?, error = NULL, updated_at = ? WHERE id = ?")
         .run(found.id, found.permalink || null, Date.now(), reel.id);
     } else {
-      db.prepare('UPDATE instagram_reels SET status = ?, error = ?, updated_at = ? WHERE id = ?').run(
+      db.prepare('UPDATE instagram_reel_posts SET status = ?, error = ?, updated_at = ? WHERE id = ?').run(
         checked ? 'failed' : 'uncertain',
         checked
           ? 'Сервер перезапускался во время публикации, ролик не вышел. Можно опубликовать снова.'
@@ -7147,7 +7147,7 @@ setTimeout(async () => {
 app.get('/api/admin/instagram/reels', requireAdmin, (_req, res) => {
   const products = db.prepare("SELECT id, title, main_image, images, video_url, video_urls, youtube_url FROM products WHERE status = 'active' ORDER BY id DESC")
     .all() as Array<{ id: number; title: string; main_image: string | null; images: string | null; video_url: string | null; video_urls: string | null; youtube_url: string | null }>;
-  const reels = new Map((db.prepare('SELECT source_url, status, permalink, error, updated_at FROM instagram_reels').all() as Array<{
+  const reels = new Map((db.prepare('SELECT source_url, status, permalink, error, updated_at FROM instagram_reel_posts').all() as Array<{
     source_url: string; status: string; permalink: string | null; error: string | null; updated_at: number;
   }>).map((reel) => [reel.source_url, reel]));
   const items: Array<Record<string, unknown>> = [];
@@ -7191,7 +7191,7 @@ app.post('/api/admin/instagram/reels', requireAdmin, (req, res) => {
     return res.status(400).json({ error: 'У товара нет такого видео.' });
   }
   if (!mirroredVideoUrls.has(sourceUrl)) return res.status(409).json({ error: 'Копия видео в хранилище ещё не готова, попробуйте через пару минут.' });
-  const existing = db.prepare('SELECT status FROM instagram_reels WHERE source_url = ?').get(sourceUrl) as { status: string } | undefined;
+  const existing = db.prepare('SELECT status FROM instagram_reel_posts WHERE source_url = ?').get(sourceUrl) as { status: string } | undefined;
   if (existing && ['queued', 'rendering', 'processing'].includes(existing.status)) return res.status(409).json({ error: 'Это видео уже публикуется.' });
   if (existing?.status === 'published' && req.body?.force !== true) return res.status(409).json({ error: 'Это видео уже опубликовано в Instagram.' });
   if (existing?.status === 'uncertain' && req.body?.force !== true) {
@@ -7199,7 +7199,7 @@ app.post('/api/admin/instagram/reels', requireAdmin, (req, res) => {
   }
   const now = Date.now();
   db.prepare(`
-    INSERT INTO instagram_reels (product_id, source_url, status, queued_at, updated_at) VALUES (?, ?, 'queued', ?, ?)
+    INSERT INTO instagram_reel_posts (product_id, source_url, status, queued_at, updated_at) VALUES (?, ?, 'queued', ?, ?)
     ON CONFLICT(source_url) DO UPDATE SET product_id = excluded.product_id, status = 'queued', media_id = NULL, permalink = NULL,
       error = NULL, queued_at = excluded.queued_at, updated_at = excluded.updated_at
   `).run(productId, sourceUrl, now, now);
