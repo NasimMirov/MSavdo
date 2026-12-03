@@ -148,7 +148,7 @@ export function VideoProductCard({ title, priceLabel, inStock, images, galleryIn
       <span className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1">
         <span className="text-lg font-extrabold leading-none tracking-tight">{priceLabel}</span>
         <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${inStock ? 'bg-emerald-400/15 text-emerald-200' : 'bg-amber-300/15 text-amber-100'}`}>
-          <span className={`h-1.5 w-1.5 rounded-full ${inStock ? 'bg-emerald-400' : 'bg-amber-300'}`} />{inStock ? 'В наличии' : 'Доставка из Китая'}
+          <span className={`h-1.5 w-1.5 rounded-full ${inStock ? 'bg-emerald-400' : 'bg-amber-300'}`} />{inStock ? 'В наличии' : 'Доставка 12–35 дней'}
         </span>
       </span>
     </span>

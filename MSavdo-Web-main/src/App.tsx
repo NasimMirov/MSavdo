@@ -292,7 +292,7 @@ function VideoFeed({ products, initialProductId, onOpenProduct, onBack }: { prod
           const youtubeId = src.match(/(?:youtube\.com\/(?:[^/]+\/.+\/|(?:v|e(?:mbed)?)\/|.*[?&]v=)|youtu\.be\/|youtube\.com\/shorts\/)([^"&?\/\s]{11})/)?.[1];
           const fullProduct = products.find((item) => item.id === product.id);
           const inStock = (product.availability || product.delivery_type) === 'stock';
-          const priceLabel = (product.min_price_tjs || 0) > 0 ? `${(product.min_price_tjs || 0).toLocaleString('ru-RU')}${(product.max_price_tjs || 0) > (product.min_price_tjs || 0) ? `–${(product.max_price_tjs || 0).toLocaleString('ru-RU')}` : ''} с.` : 'Цена по запросу';
+          const priceLabel = (product.min_price_tjs || 0) > 0 ? `${(product.max_price_tjs || 0) > (product.min_price_tjs || 0) ? 'от ' : ''}${(product.min_price_tjs || 0).toLocaleString('ru-RU')} сомони` : 'Цена по запросу';
           const isActive = index === activeIndex;
           const videoSize = videoSizes[sourceKey];
           const fit = videoFit(videoSize?.width || 0, videoSize?.height || 0, boxSize.width, boxSize.height);
