@@ -1,5 +1,6 @@
 import React, { useState, useRef } from 'react';
 import { apiFetch } from '../api';
+import { PhoneImportGuide } from './PhoneImportGuide';
 import {
   X, Sparkles, Link as LinkIcon, Clipboard, Check, AlertCircle,
   ArrowRight, Package, Code2, Upload, FileCode, CheckCircle2,
@@ -31,7 +32,6 @@ export const ImportProductModal: React.FC<ImportProductModalProps> = ({
   const [parsedPreview, setParsedPreview] = useState<any | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const inApp = typeof window !== 'undefined' && typeof window.MSavdoApp?.openMarket === 'function';
 
   if (!isOpen) return null;
 
@@ -373,6 +373,17 @@ export const ImportProductModal: React.FC<ImportProductModalProps> = ({
         {/* Вкладки */}
         <div className="flex shrink-0 gap-4 overflow-x-auto border-b border-slate-200 bg-slate-50 px-4 pt-1 text-xs font-bold scrollbar-none sm:px-6 sm:pt-3">
           <button
+            onClick={() => setActiveTab('mobile')}
+            className={`shrink-0 pb-3 flex items-center gap-2 border-b-2 transition-all whitespace-nowrap ${
+              activeTab === 'mobile'
+                ? 'border-amber-500 text-amber-700'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <Zap className="w-4 h-4" />
+            <span><span className="sm:hidden">С телефона</span><span className="hidden sm:inline">С телефона (1688 в Chrome)</span></span>
+          </button>
+          <button
             onClick={() => setActiveTab('html')}
             className={`shrink-0 pb-3 flex items-center gap-2 border-b-2 transition-all whitespace-nowrap ${
               activeTab === 'html'
@@ -406,17 +417,6 @@ export const ImportProductModal: React.FC<ImportProductModalProps> = ({
             <Clipboard className="w-4 h-4" />
             <span><span className="sm:hidden">JSON</span><span className="hidden sm:inline">JSON из расширения</span></span>
           </button>
-          <button
-            onClick={() => setActiveTab('mobile')}
-            className={`shrink-0 pb-3 flex items-center gap-2 border-b-2 transition-all whitespace-nowrap ${
-              activeTab === 'mobile'
-                ? 'border-amber-500 text-amber-700'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            <Zap className="w-4 h-4" />
-            <span><span className="sm:hidden">Мини-браузер</span><span className="hidden sm:inline">Мини-браузер 1688</span></span>
-          </button>
         </div>
 
         <div className="flex-1 space-y-3 overflow-y-auto overscroll-contain p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] text-xs sm:p-5">
@@ -435,38 +435,7 @@ export const ImportProductModal: React.FC<ImportProductModalProps> = ({
             </div>
           )}
 
-          {activeTab === 'mobile' && (
-            <div className="space-y-4">
-              {inApp ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    window.MSavdoApp?.openMarket();
-                    onClose();
-                  }}
-                  className="flex min-h-16 w-full items-center justify-center gap-2 rounded-2xl bg-amber-400 px-5 py-4 text-base font-extrabold text-black shadow-sm transition-colors hover:bg-amber-500"
-                >
-                  <Zap className="h-5 w-5" />
-                  Открыть мини-браузер 1688
-                </button>
-              ) : (
-                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 leading-relaxed text-slate-700">
-                  Мини-браузер 1688 работает в приложении <b>M.Savdo Admin</b> для Android. Установите APK, войдите в админку через Telegram — и здесь появится кнопка «Открыть мини-браузер 1688». В обычном браузере 1688 нельзя встроить в окно сайта: 1688 запрещает показ своих страниц внутри чужих сайтов и не сохраняет там вход.
-                </div>
-              )}
-              <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4">
-                <h3 className="text-sm font-extrabold text-slate-900">Как импортировать быстро</h3>
-                <ol className="mt-3 list-decimal space-y-1.5 pl-5 text-slate-700">
-                  <li>Окно 1688 открывается поверх админки. Двигайте его за шапку, тяните за уголок ◢ или выберите размер кнопкой ⤢: весь экран, половина, 9:16, 1:1, 16:9 и другие.</li>
-                  <li>Войдите в аккаунт 1688 один раз — приложение запомнит вход.</li>
-                  <li>Кнопка RU переводит 1688 на русский (Google Переводчик).</li>
-                  <li>Откройте карточку товара и нажмите «＋ Импорт в M.Savdo» — товар сразу сохранится скрытым черновиком, можно открывать следующий.</li>
-                  <li>Много ссылок сразу: меню ⋯ → «Очередь ссылок».</li>
-                  <li>Проверьте черновики в админке и опубликуйте вручную.</li>
-                </ol>
-              </div>
-            </div>
-          )}
+          {activeTab === 'mobile' && <PhoneImportGuide />}
 
           {/* Вкладка 1: Исходный код страницы (HTML / window.context) */}
           {activeTab === 'html' && (

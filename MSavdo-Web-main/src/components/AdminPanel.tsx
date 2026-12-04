@@ -53,6 +53,7 @@ import { ProductDiscountsAdmin } from './ProductDiscountsAdmin';
 import { ProductReviewsAdmin } from './ProductReviewsAdmin';
 import { InstagramReelsAdmin } from './InstagramReelsAdmin';
 import { apiFetch, apiUrl } from '../api';
+import { IMPORT_CHANNEL } from '../utils/marketImport';
 import { useI18n } from '../i18n';
 import { COLOR_IMAGE_SPEC_PREFIX, extractProductColors, normalizeProductColor, removeProductColor } from '../utils/productDescription';
 import { calculateManualVariantPrice } from '../utils/pricing';
@@ -104,11 +105,6 @@ declare global {
         ) => void;
         open: (callback?: (result: TelegramLoginResult) => void) => void;
       };
-    };
-    /** Мост приложения M.Savdo Admin (Android): есть только внутри приложения. */
-    MSavdoApp?: {
-      openMarket: () => void;
-      isApp: () => boolean;
     };
   }
 }
@@ -684,19 +680,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  // Приложение M.Savdo Admin сообщает, что из мини-браузера 1688 добавлен черновик.
+  // Вкладка импорта с телефона (закладка на 1688) сообщает, что добавлен черновик.
   const loadAdminDataRef = useRef(loadAdminData);
   loadAdminDataRef.current = loadAdminData;
   useEffect(() => {
+    if (!('BroadcastChannel' in window)) return undefined;
     let timer: number | undefined;
-    const onImported = () => {
+    const channel = new BroadcastChannel(IMPORT_CHANNEL);
+    channel.onmessage = (event: MessageEvent) => {
+      if (event.data?.type !== 'product-imported') return;
       window.clearTimeout(timer);
       timer = window.setTimeout(() => void loadAdminDataRef.current(), 600);
     };
-    window.addEventListener('msavdo:product-imported', onImported);
     return () => {
       window.clearTimeout(timer);
-      window.removeEventListener('msavdo:product-imported', onImported);
+      channel.close();
     };
   }, []);
 
