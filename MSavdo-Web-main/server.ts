@@ -22,6 +22,7 @@ import { normalizeImportVariants } from './src/utils/importVariants.js';
 import { importVariantInstructions } from './src/utils/importAiPrompt.js';
 import { calculatePromotions } from './src/utils/promotions.js';
 import { shuffleVideoItems } from './src/utils/videoShuffle.js';
+import { buildSomonDescription, somonVideoTag as somonVideoTagFor, somonYoutubeWatchUrl } from './src/utils/somonListing.js';
 import { isMirrorableVideoUrl, LITE_VIDEO_VERSION, liteVideoFfmpegArgs, needsLiteVideo, nextVideoMirrorAttemptAt, videoLiteKey, videoMirrorKey, videoMirrorPublicUrl } from './src/utils/videoMirror.js';
 import { parseReelProbe, REEL_MAX_SECONDS, REEL_MIN_SECONDS, reelFfmpegArgs, reelProblem } from './src/utils/instagramReel.js';
 import { findReelBrandAssets, renderBrandedOrPlain, withReelBranding } from './src/utils/reelBranding.js';
@@ -38,6 +39,7 @@ import { shouldSeedDemoProducts } from './src/utils/demoSeed.js';
 import { catalogSearchCondition, catalogSearchTerms, escapeSearchLike } from './src/utils/catalogSearch.js';
 import { SOMON_CATEGORIES } from './src/data/somonCategories.js';
 import { buildChatPrompt, chatTerms, cleanChatReply, rankChatKnowledge, rankChatProducts, type ChatCatalogItem, type ChatHistoryItem, type ChatKnowledgeItem } from './src/utils/chatAssistant.js';
+import { buildChatsLearnPrompt, buildSkillLearnPrompt, CHAT_LEARN_FORMAT, CHAT_LEARN_TASKS_PER_DAY, chatLearnTopic, dushanbeDay, parseLearnedItems, type ChatLearnTranscript } from './src/utils/chatLearning.js';
 import { SOMON_REQUIRED_ATTRIBUTES } from './src/data/somonRequiredAttributes.js';
 import { getSomonRequiredSlugs, getSomonRubricFeatures, resolveSomonAttributeValues } from './src/utils/somonAttributes.js';
 
@@ -2867,20 +2869,25 @@ function pendingCustomerQuestion(conversationId: number, beforeId = Number.MAX_S
   return question.join('\n').slice(0, 1000);
 }
 
-function learnChatAnswer(question: string, answer: string, source: 'admin_reply' | 'manual' | 'approved_ai'): number | null {
+type ChatKnowledgeSource = 'admin_reply' | 'manual' | 'approved_ai' | 'auto_chats' | 'auto_skill';
+
+function learnChatAnswer(question: string, answer: string, source: ChatKnowledgeSource): number | null {
   const q = chatText(question, 1000);
   const a = chatText(answer, 2000);
   if (!q || !a || !chatTerms(q).length) return null;
   const now = Date.now();
-  const same = db.prepare('SELECT id FROM chat_knowledge WHERE question = ?').get(q) as { id: number } | undefined;
+  const same = db.prepare('SELECT id, source FROM chat_knowledge WHERE question = ?').get(q) as { id: number; source: string } | undefined;
+  // Self-training never overwrites what the owner wrote, approved or answered.
+  if (same && source.startsWith('auto_') && !same.source.startsWith('auto_')) return same.id;
   if (same) {
     db.prepare('UPDATE chat_knowledge SET answer = ?, source = ?, updated_at = ? WHERE id = ?').run(a, source, now, same.id);
     return same.id;
   }
   const result = db.prepare('INSERT INTO chat_knowledge (question, answer, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run(q, a, source, now, now);
-  // A bounded memory: the oldest unused automatic answers go first.
+  // A bounded memory: self-trained answers go first, then the oldest unused automatic ones; manual ones stay.
   db.prepare(`DELETE FROM chat_knowledge WHERE id IN (
-    SELECT id FROM chat_knowledge WHERE source != 'manual' ORDER BY uses ASC, updated_at ASC
+    SELECT id FROM chat_knowledge WHERE source != 'manual'
+    ORDER BY CASE WHEN source LIKE 'auto_%' THEN 0 ELSE 1 END, uses ASC, updated_at ASC
     LIMIT MAX(0, (SELECT COUNT(*) FROM chat_knowledge) - 3000))`).run();
   return Number(result.lastInsertRowid);
 }
@@ -3042,6 +3049,99 @@ app.post('/api/chat-agent/reply', chatAgentLimiter, (req, res) => {
   }
 });
 
+// --- Daily self-training: the agent asks for a learning task whenever no customer waits ---
+type ChatLearnState = {
+  day: string; done: number; added: number; topic: number; chats_after: number; last_at: number;
+  pending: { id: string; kind: 'chats' | 'skill'; until: number; max_message_id: number } | null;
+};
+
+function chatLearnState(): ChatLearnState {
+  const fresh: ChatLearnState = { day: '', done: 0, added: 0, topic: 0, chats_after: 0, last_at: 0, pending: null };
+  try {
+    const parsed = JSON.parse(getSetting('chat_learn_state', '{}'));
+    const state = parsed && typeof parsed === 'object' ? { ...fresh, ...parsed } as ChatLearnState : fresh;
+    if (state.day !== dushanbeDay()) Object.assign(state, { day: dushanbeDay(), done: 0, added: 0, pending: null });
+    return state;
+  } catch {
+    return { ...fresh, day: dushanbeDay() };
+  }
+}
+
+function saveChatLearnState(state: ChatLearnState): void {
+  setSetting('chat_learn_state', JSON.stringify(state));
+}
+
+/** Chats where the manager answered since the last mining: the shop's real answers. */
+function chatLearnTranscripts(afterMessageId: number): { transcripts: ChatLearnTranscript[]; maxMessageId: number } {
+  const conversations = db.prepare(`SELECT DISTINCT conversation_id AS id FROM chat_messages
+    WHERE role = 'admin' AND id > ? ORDER BY conversation_id DESC LIMIT 15`).all(afterMessageId) as Array<{ id: number }>;
+  let maxMessageId = afterMessageId;
+  const transcripts: ChatLearnTranscript[] = [];
+  for (const conversation of conversations) {
+    const rows = (db.prepare(`SELECT id, role, text FROM chat_messages WHERE conversation_id = ? AND role IN ('customer', 'admin')
+      ORDER BY id DESC LIMIT 30`).all(conversation.id) as Array<{ id: number; role: 'customer' | 'admin'; text: string }>).reverse();
+    for (const row of rows) maxMessageId = Math.max(maxMessageId, row.id);
+    if (rows.some((row) => row.role === 'admin')) transcripts.push({ id: conversation.id, lines: rows.map(({ role, text }) => ({ role, text })) });
+  }
+  return { transcripts, maxMessageId };
+}
+
+app.post('/api/chat-agent/learn/claim', chatAgentLimiter, (req, res) => {
+  if (!chatAgentAuthorized(req)) return res.status(401).json({ error: 'Неверный ключ агента.' });
+  chatAgentSeenAt = Date.now();
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const state = chatLearnState();
+    const now = Date.now();
+    if (state.done >= CHAT_LEARN_TASKS_PER_DAY || (state.pending && state.pending.until > now)) {
+      saveChatLearnState(state);
+      return res.json({ idle: true });
+    }
+    const instructions = getSetting('chat_ai_instructions', '');
+    const mined = state.done === 0 ? chatLearnTranscripts(state.chats_after) : { transcripts: [], maxMessageId: state.chats_after };
+    const kind: 'chats' | 'skill' = mined.transcripts.length ? 'chats' : 'skill';
+    const topic = chatLearnTopic(state.topic);
+    const messages = kind === 'chats' ? buildChatsLearnPrompt(mined.transcripts, instructions) : buildSkillLearnPrompt(topic, instructions);
+    state.pending = { id: crypto.randomUUID(), kind, until: now + 10 * 60_000, max_message_id: mined.maxMessageId };
+    saveChatLearnState(state);
+    return res.json({
+      task_id: state.pending.id,
+      kind,
+      label: kind === 'chats' ? `разбор ${mined.transcripts.length} чатов` : topic,
+      messages,
+      format: CHAT_LEARN_FORMAT,
+      options: { temperature: 0.4, num_predict: 1800 },
+    });
+  } catch (error) {
+    console.error('[Chat agent] learn claim', error);
+    return res.status(500).json({ error: 'Не удалось выдать задачу обучения.' });
+  }
+});
+
+app.post('/api/chat-agent/learn/submit', chatAgentLimiter, (req, res) => {
+  if (!chatAgentAuthorized(req)) return res.status(401).json({ error: 'Неверный ключ агента.' });
+  chatAgentSeenAt = Date.now();
+  try {
+    const state = chatLearnState();
+    const pending = state.pending;
+    if (!pending || pending.id !== chatText(req.body?.task_id, 64)) return res.status(409).json({ error: 'Задача обучения уже неактуальна.' });
+    const items = req.body?.error === undefined ? parseLearnedItems(req.body?.items) : [];
+    let added = 0;
+    for (const item of items) {
+      if (learnChatAnswer(item.question, cleanChatReply(item.answer), pending.kind === 'chats' ? 'auto_chats' : 'auto_skill')) added += 1;
+    }
+    // A failed task still counts, so a broken model cannot loop all day; the topic moves on either way.
+    if (pending.kind === 'chats') state.chats_after = pending.max_message_id;
+    else state.topic += 1;
+    Object.assign(state, { done: state.done + 1, added: state.added + added, last_at: Date.now(), pending: null });
+    saveChatLearnState(state);
+    return res.json({ ok: true, added, done: state.done, of: CHAT_LEARN_TASKS_PER_DAY });
+  } catch (error) {
+    console.error('[Chat agent] learn submit', error);
+    return res.status(500).json({ error: 'Не удалось сохранить обучение.' });
+  }
+});
+
 // --- Admin dispatcher ---
 app.get('/api/admin/chats', (req, res) => {
   const status = req.query.status === 'closed' ? 'closed' : req.query.status === 'all' ? 'all' : 'open';
@@ -3162,6 +3262,11 @@ app.get('/api/admin/chat-settings', (_req, res) => {
     agent_token: process.env.CHAT_AGENT_TOKEN ? '' : getSetting('chat_agent_token', ''),
     agent_token_from_env: Boolean(process.env.CHAT_AGENT_TOKEN),
     agent: { online: chatAgentOnline(), last_seen: chatAgentSeenAt || null, model: chatAgentModel },
+    learning: (() => {
+      const state = chatLearnState();
+      const auto = db.prepare("SELECT COUNT(*) AS count FROM chat_knowledge WHERE source LIKE 'auto_%'").get() as { count: number };
+      return { last_at: state.last_at || null, done_today: state.done, of: CHAT_LEARN_TASKS_PER_DAY, added_today: state.added, total_auto: auto.count };
+    })(),
     server_url: (process.env.PUBLIC_BASE_URL || 'https://api.msavdo.shop').replace(/\/+$/, ''),
   });
 });
@@ -7661,7 +7766,8 @@ setTimeout(async () => {
 // --- Somon.tj: the first product video with the M.Savdo promo, kept in R2 for the XML feed ---
 // Rendered in the background exactly like a Reel (same 9:16 clip, same animation), one at a time and only while
 // no other ffmpeg job runs. The key is `v/<hash>.mp4` so the existing video worker stores and serves it.
-// Somon's XML guide does not document a video field; SOMON_VIDEO_TAG names the tag (default `video`), `off` drops it.
+// Somon's XML guide: <video_upload_by_URL> takes a direct file link (.mp4), <video_link> a YouTube link.
+// SOMON_VIDEO_TAG=off drops videos; any other tag name replaces the file tag (YouTube always uses video_link).
 db.exec(`CREATE TABLE IF NOT EXISTS somon_videos (
   product_id INTEGER PRIMARY KEY,
   source_url TEXT NOT NULL,
@@ -7676,8 +7782,10 @@ db.exec(`CREATE TABLE IF NOT EXISTS somon_videos (
 /** Bump when the promo or the clip format changes: every Somon video is made again. */
 const SOMON_VIDEO_VERSION = 2;
 const SOMON_VIDEO_MAX_SECONDS = 60;
-const somonVideoTagRaw = (process.env.SOMON_VIDEO_TAG ?? 'video').trim();
-const somonVideoTag = /^(0|off|false|no)$/i.test(somonVideoTagRaw) || !/^[a-z][a-z0-9_]*$/i.test(somonVideoTagRaw) ? '' : somonVideoTagRaw;
+const somonVideoTagRaw = (process.env.SOMON_VIDEO_TAG ?? '').trim();
+const somonVideoEnabled = !/^(0|off|false|no)$/i.test(somonVideoTagRaw);
+/** Explicit file-tag override; '' = the documented `video_upload_by_URL`. */
+const somonVideoTagOverride = /^(video|auto|on|1|true|yes)?$/i.test(somonVideoTagRaw) ? '' : somonVideoTagRaw;
 let somonVideoPassRunning = false;
 
 function somonVideoKey(sourceUrl: string): string {
@@ -7685,7 +7793,7 @@ function somonVideoKey(sourceUrl: string): string {
 }
 
 function somonVideoUrl(productId: number): string {
-  if (!somonVideoTag || !VIDEO_CDN_BASE_URL) return '';
+  if (!somonVideoEnabled || !VIDEO_CDN_BASE_URL) return '';
   const row = db.prepare("SELECT object_key FROM somon_videos WHERE product_id = ? AND status = 'done' AND object_key IS NOT NULL").get(productId) as { object_key: string } | undefined;
   return row ? videoMirrorPublicUrl(VIDEO_CDN_BASE_URL, row.object_key) : '';
 }
@@ -7700,7 +7808,7 @@ async function deleteSomonVideoObject(key: string | null): Promise<void> {
 }
 
 async function runSomonVideoPass(): Promise<void> {
-  if (!somonVideoTag || somonVideoPassRunning) return;
+  if (!somonVideoEnabled || somonVideoPassRunning) return;
   somonVideoPassRunning = true;
   try {
     const products = db.prepare("SELECT id, video_url, video_urls, youtube_url FROM products WHERE status = 'active' AND COALESCE(somon_publish, 1) = 1")
@@ -7762,7 +7870,7 @@ async function runSomonVideoPass(): Promise<void> {
   }
 }
 
-if (isVideoMirrorEnabled && somonVideoTag) {
+if (isVideoMirrorEnabled && somonVideoEnabled) {
   setTimeout(() => { void runSomonVideoPass(); }, 90_000);
   setInterval(() => { void runSomonVideoPass(); }, 3 * 60_000);
 }
@@ -9088,8 +9196,9 @@ app.get('/somon-feed.xml', (_req, res) => {
 
     const products = db.prepare(`
       SELECT p.id, p.title, p.description, p.delivery_type, p.category_id, p.main_image, p.images,
-             p.specifications,
+             p.specifications, p.youtube_url,
              MIN(CASE WHEN v.price_tjs > 0 THEN v.price_tjs END) AS price_tjs,
+             MAX(v.weight_kg) AS max_weight_kg,
              GROUP_CONCAT(DISTINCT NULLIF(v.image_url, '')) AS variant_images,
              GROUP_CONCAT(DISTINCT NULLIF(v.size, '')) AS variant_sizes
       FROM products p
@@ -9109,6 +9218,8 @@ app.get('/somon-feed.xml', (_req, res) => {
       price_tjs: number | null;
       variant_images: string | null;
       variant_sizes: string | null;
+      youtube_url: string | null;
+      max_weight_kg: number | null;
     }>;
 
     const somonPhone = String(getSetting('whatsapp_phone', '992444431')).replace(/\D/g, '');
@@ -9143,12 +9254,15 @@ app.get('/somon-feed.xml', (_req, res) => {
       const title = cleanSomonTitle(product.title);
       if (!title) continue;
       const sourceDescription = String(product.description || product.title);
-      const description = cleanProductDescription(sourceDescription)
+      const body = cleanProductDescription(sourceDescription)
         .replace(/Ключевые слова для поиска:[\s\S]*$/i, '')
         .replace(/<[^>]*>/g, ' ')
         .replace(/\s+/g, ' ')
         .trim()
         .slice(0, 5000) || title;
+      const description = buildSomonDescription({
+        body, title, deliveryType: product.delivery_type, maxWeightKg: product.max_weight_kg,
+      });
       const images = getPublicProductImageUrls(
         product.id,
         product.main_image,
@@ -9161,8 +9275,10 @@ app.get('/somon-feed.xml', (_req, res) => {
       if (!images.length) continue;
       const imageXml = images.map((image) => `<list-item>${escapeXml(image)}</list-item>`).join('');
       const delivery = product.delivery_type === 'stock' ? '0' : '1';
-      const productVideo = somonVideoUrl(product.id);
-      const videoXml = productVideo ? `      <${somonVideoTag}>${escapeXml(productVideo)}</${somonVideoTag}>\n` : '';
+      // Rendered promo clip (direct .mp4) first; otherwise the product's YouTube link.
+      const productVideo = somonVideoUrl(product.id) || (somonVideoEnabled ? somonYoutubeWatchUrl(product.youtube_url || '') : '');
+      const videoTag = productVideo ? somonVideoTagFor(productVideo, somonVideoTagOverride) : '';
+      const videoXml = productVideo ? `      <${videoTag}>${escapeXml(productVideo)}</${videoTag}>\n` : '';
       const itemPayload = `
       <external_id>${product.id}</external_id>
       <images>${imageXml}</images>

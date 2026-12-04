@@ -19,3 +19,5 @@ msavdo.db-*
 
 # Chat agent key on the owner laptop
 scripts/chat-agent-token.txt
+scripts/chat-agent.log
+scripts/chat-agent.log.old

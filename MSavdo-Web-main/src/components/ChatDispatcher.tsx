@@ -9,7 +9,8 @@ type ChatSummary = {
 };
 type ChatMessage = { id: number; role: 'customer' | 'ai' | 'admin'; text: string; created_at: number };
 type AgentStatus = { online: boolean; last_seen: number | null; model: string };
-type ChatSettings = { ai_enabled: boolean; instructions: string; agent_token: string; agent_token_from_env: boolean; agent: AgentStatus; server_url: string };
+type LearningStatus = { last_at: number | null; done_today: number; of: number; added_today: number; total_auto: number };
+type ChatSettings = { ai_enabled: boolean; instructions: string; agent_token: string; agent_token_from_env: boolean; agent: AgentStatus; server_url: string; learning?: LearningStatus };
 type KnowledgeItem = { id: number; question: string; answer: string; source: string; uses: number; updated_at: number };
 
 const WORKER_KEY = 'msavdo_chat_browser_worker';
@@ -33,7 +34,10 @@ function chatName(chat: Pick<ChatSummary, 'id' | 'name' | 'phone'>): string {
   return chat.name || chat.phone || `Покупатель #${chat.id}`;
 }
 
-const SOURCE_LABELS: Record<string, string> = { admin_reply: 'ответ менеджера', approved_ai: 'одобренный ответ ИИ', manual: 'добавлено вручную' };
+const SOURCE_LABELS: Record<string, string> = {
+  admin_reply: 'ответ менеджера', approved_ai: 'одобренный ответ ИИ', manual: 'добавлено вручную',
+  auto_chats: 'ИИ выучил из чатов', auto_skill: 'ИИ выучил сам (обучение)',
+};
 
 /**
  * Answers waiting chats from this browser tab with Ollama on this computer — the same job as scripts/chat-ai-agent.mjs,
@@ -137,6 +141,10 @@ function SettingsPanel({ onClose, onChanged }: { onClose: () => void; onChanged:
         {settings.agent.online ? `Агент онлайн${settings.agent.model ? ` · ${settings.agent.model}` : ''}` : 'Агент не подключён'}
       </p>
       <p className="mt-1 text-xs text-slate-500">{settings.agent.last_seen ? `Последний раз на связи: ${timeLabel(settings.agent.last_seen)}` : 'Агент ещё ни разу не подключался.'}</p>
+      {settings.learning && <p className="mt-1 text-xs text-slate-500">
+        Обучение сегодня: {settings.learning.done_today}/{settings.learning.of} уроков, +{settings.learning.added_today} ответов · всего выучено сам: {settings.learning.total_auto}
+        {settings.learning.last_at ? ` · последний урок ${timeLabel(settings.learning.last_at)}` : ''}
+      </p>}
     </div>
 
     <div>
@@ -152,9 +160,9 @@ function SettingsPanel({ onClose, onChanged }: { onClose: () => void; onChanged:
     <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
       <p className="font-bold">Как подключить ИИ на ноутбуке</p>
       <ol className="list-decimal space-y-1 pl-5 text-xs leading-relaxed">
-        <li>Запустите Ollama с моделью {LOCAL_AI_MODEL} (ollama pull {LOCAL_AI_MODEL}).</li>
-        <li>В папке проекта выполните команду ниже. Пока она работает, ИИ отвечает покупателям.</li>
-        <li>Чтобы агент запускался сам: сохраните ключ в scripts/chat-agent-token.txt и положите ярлык scripts/chat-ai-agent.cmd в автозагрузку (Win+R → shell:startup).</li>
+        <li>Один раз установите Ollama и модель: ollama pull {LOCAL_AI_MODEL}.</li>
+        <li>Нажмите «Скопировать ключ» ниже и запустите scripts\install-chat-agent.cmd в папке проекта.</li>
+        <li>Готово: при каждом включении ноутбука агент сам запускается (вместе с Ollama), отвечает покупателям и раз в день обучается. Журнал — scripts\chat-agent.log.</li>
       </ol>
       <div className="flex items-start gap-2">
         <code className="min-w-0 flex-1 break-all rounded-lg bg-white px-2.5 py-2 font-mono text-[11px] text-slate-800 ring-1 ring-amber-200">{command}</code>
