@@ -1,0 +1,9 @@
+# Секреты, бэкапы и локальные рабочие файлы
+*.env
+!*.env.example
+*.zip
+/NUL
+/chat_*.md
+.scratch/
+.playwright-mcp/
+.claude/settings.local.json

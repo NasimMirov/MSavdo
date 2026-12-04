@@ -22,7 +22,7 @@ test("isolated import, AI authorization, server pricing and promotion limits", {
     fs.copyFileSync(path.join(project, "src", "data", file), path.join(data, file));
   }
   fs.copyFileSync(path.join(project, "scripts", "somon_classifier.py"), path.join(temp, "scripts", "somon_classifier.py"));
-  for (const file of ["semanticAi.ts", "pricing.ts", "productDescription.ts", "importVariants.ts", "importAiPrompt.ts", "promotions.ts", "tokenPlan.ts", "catalogSnapshotRestore.ts", "catalogBackup.ts", "productWatermark.ts", "demoSeed.ts", "catalogSearch.ts", "videoShuffle.ts", "somonAttributes.ts"]) {
+  for (const file of fs.readdirSync(path.join(project, "src", "utils")).filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))) {
     fs.copyFileSync(path.join(project, "src", "utils", file), path.join(utils, file));
   }
   fs.mkdirSync(path.join(temp, "public"));
@@ -54,7 +54,7 @@ test("isolated import, AI authorization, server pricing and promotion limits", {
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
     assert.ok(ready, `test server did not start: ${childStderr}`);
-    const headers = { "Content-Type": "application/json" };
+    const headers = { "Content-Type": "application/json", Origin: base };
     const categoryResponse = await fetch(`${base}/api/import-categories`);
     assert.equal(categoryResponse.status, 200);
     assert.ok((await categoryResponse.json()).categories.includes("Все для дома / Хозяйственный инвентарь и бытовая химия"));
@@ -72,17 +72,24 @@ test("isolated import, AI authorization, server pricing and promotion limits", {
     const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
     const payload = Buffer.from(JSON.stringify({ sub: admin.id, username: "test-admin", auth_method: "telegram", telegram_id: "111", exp: Math.floor(Date.now() / 1000) + 60, jti: "test-token" })).toString("base64url");
     const signature = crypto.createHmac("sha256", secret).update(`${header}.${payload}`).digest("base64url");
+    const adminHeaders = { ...headers, Cookie: `msavdo_admin=${header}.${payload}.${signature}` };
+    const manualPayload = JSON.stringify({ raw_text: "фонарь", manual_title: "Фонарь", use_gemini: false });
+    const productsBeforeManual = db.prepare("SELECT COUNT(*) AS count FROM products").get().count;
+    assert.equal((await fetch(`${base}/api/add-product`, { method: "POST", headers, body: manualPayload })).status, 401);
+    assert.equal((await fetch(`${base}/api/add-product`, { method: "POST", headers: { "Content-Type": "application/json", Cookie: adminHeaders.Cookie }, body: manualPayload })).status, 403);
+    assert.equal((await fetch(`${base}/api/add-product`, { method: "POST", headers: { ...adminHeaders, Origin: "https://evil.example" }, body: manualPayload })).status, 403);
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM products").get().count, productsBeforeManual);
     const authorized = await fetch(`${base}/api/admin/import-assistant`, {
-      method: "POST", headers: { ...headers, Cookie: `__Host-msavdo_admin=${header}.${payload}.${signature}` }, body: JSON.stringify(assistant),
+      method: "POST", headers: { ...headers, Cookie: `msavdo_admin=${header}.${payload}.${signature}` }, body: JSON.stringify(assistant),
     });
     assert.equal(authorized.status, 503);
     assert.match((await authorized.json()).error, /не настроен/i);
     const invalidModel = await fetch(`${base}/api/admin/import-assistant`, {
-      method: "POST", headers: { ...headers, Cookie: `__Host-msavdo_admin=${header}.${payload}.${signature}` }, body: JSON.stringify({ ...assistant, model: 'not-allowed' }),
+      method: "POST", headers: { ...headers, Cookie: `msavdo_admin=${header}.${payload}.${signature}` }, body: JSON.stringify({ ...assistant, model: 'not-allowed' }),
     });
     assert.equal(invalidModel.status, 400);
     const preparedResponse = await fetch(`${base}/api/admin/import-assistant`, {
-      method: "POST", headers: { ...headers, Cookie: `__Host-msavdo_admin=${header}.${payload}.${signature}` },
+      method: "POST", headers: { ...headers, Cookie: `msavdo_admin=${header}.${payload}.${signature}` },
       body: JSON.stringify({ ...assistant, prepare_only: true, variant_labels: ["红色"] }),
     });
     assert.equal(preparedResponse.status, 200);
@@ -90,7 +97,7 @@ test("isolated import, AI authorization, server pricing and promotion limits", {
     assert.ok(prepared.categories.includes("Все для дома / Хозяйственный инвентарь и бытовая химия"));
     assert.match(prepared.prompt, /红色/);
     const invalidPrepare = await fetch(`${base}/api/admin/import-assistant`, {
-      method: "POST", headers: { ...headers, Cookie: `__Host-msavdo_admin=${header}.${payload}.${signature}` },
+      method: "POST", headers: { ...headers, Cookie: `msavdo_admin=${header}.${payload}.${signature}` },
       body: JSON.stringify({ ...assistant, prepare_only: "true" }),
     });
     assert.equal(invalidPrepare.status, 400);
@@ -99,7 +106,7 @@ test("isolated import, AI authorization, server pricing and promotion limits", {
       color: `型号${i}`, size: "Стандарт", price_cny: 23, stock: i, sku_id: `sku-${i}`,
     }));
     const response = await fetch(`${base}/api/add-product`, {
-      method: "POST", headers,
+      method: "POST", headers: adminHeaders,
       body: JSON.stringify({
         raw_text: "Solar camping light", raw_title: "Jin Professional Export Outdoor Solar Camping Light LED",
         manual_title: "Солнечный фонарь для кемпинга", manual_description: "Описание, проверенное редактором.",
@@ -121,7 +128,7 @@ test("isolated import, AI authorization, server pricing and promotion limits", {
     assert.equal(saved[599].color, "型号599");
     assert.ok(saved.every((item) => item.price_cny === 0 && item.price_tjs === 0));
     const adminProductsResponse = await fetch(`${base}/api/admin/products`, {
-      headers: { Cookie: `__Host-msavdo_admin=${header}.${payload}.${signature}` },
+      headers: { Cookie: `msavdo_admin=${header}.${payload}.${signature}` },
     });
     assert.equal(adminProductsResponse.status, 200);
     const adminProducts = (await adminProductsResponse.json()).products;
@@ -130,7 +137,7 @@ test("isolated import, AI authorization, server pricing and promotion limits", {
     assert.equal(importedDraft.status, "draft");
     assert.equal(importedDraft.base_sku, result.product.base_sku);
     assert.equal(importedDraft.variants.length, 600);
-    const adminCookie = { Cookie: `__Host-msavdo_admin=${header}.${payload}.${signature}` };
+    const adminCookie = { Cookie: `msavdo_admin=${header}.${payload}.${signature}` };
     const deleteUrl = `${base}/api/admin/products/${result.product.id}`;
     assert.equal((await fetch(deleteUrl, { method: "DELETE" })).status, 401);
     assert.equal((await fetch(deleteUrl, { method: "DELETE", headers: adminCookie })).status, 200);
@@ -177,7 +184,7 @@ test("isolated import, AI authorization, server pricing and promotion limits", {
       },
     })};`;
     const codeResponse = await fetch(`${base}/api/add-product`, {
-      method: "POST", headers,
+      method: "POST", headers: adminHeaders,
       body: JSON.stringify({ raw_html_text: html, use_gemini: false, preserve_variant_names: true, preserve_source_title: true }),
     });
     assert.equal(codeResponse.status, 201);
@@ -187,18 +194,18 @@ test("isolated import, AI authorization, server pricing and promotion limits", {
     assert.match(codeResult.product.variants[0].color, /Красный/);
     assert.equal(codeResult.product.variants[0].stock, 3);
     const largeResponse = await fetch(`${base}/api/add-product`, {
-      method: "POST", headers,
+      method: "POST", headers: adminHeaders,
       body: JSON.stringify({ raw_html_text: "x".repeat(2000001), use_gemini: false }),
     });
     assert.equal(largeResponse.status, 400);
     assert.match((await largeResponse.json()).message, /2 000 000/);
     const invalidCategory = await fetch(`${base}/api/add-product`, {
-      method: "POST", headers,
+      method: "POST", headers: adminHeaders,
       body: JSON.stringify({ raw_text: "фонарь", manual_title: "Фонарь", use_gemini: false, category_name: "Несуществующая категория" }),
     });
     assert.equal(invalidCategory.status, 400);
 
-    const cookie = `__Host-msavdo_admin=${header}.${payload}.${signature}`;
+    const cookie = `msavdo_admin=${header}.${payload}.${signature}`;
     const editUrl = `${base}/api/admin/products/${codeResult.product.id}`;
     const editHeaders = { ...headers, Cookie: cookie };
     const manualPricingProduct = {
@@ -409,7 +416,7 @@ test("isolated import, AI authorization, server pricing and promotion limits", {
     assert.equal(categorySuggestion.category_name, "Хобби, музыка и спорт / Спорт и инвентарь / Туризм / охота / рыбалка");
     assert.ok(categorySuggestion.category_id > 0);
     const baselineResponse = await fetch(`${base}/api/add-product`, {
-      method: "POST", headers, body: JSON.stringify({ ...autoPayload, automatic_ai: false }),
+      method: "POST", headers: adminHeaders, body: JSON.stringify({ ...autoPayload, automatic_ai: false }),
     });
     assert.equal(baselineResponse.status, 201);
     const baseline = await baselineResponse.json();

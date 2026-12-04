@@ -44,6 +44,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+app.disable('x-powered-by');
 const PORT = Number(process.env.PORT) || 3000;
 const MAX_IMPORT_TEXT_LENGTH = 50000;
 const MAX_IMPORT_HTML_LENGTH = 2000000;
@@ -87,10 +88,13 @@ const adminAllowedOrigins = new Set([
   'https://msavdo.shop',
   'https://www.msavdo.shop',
   'https://api.msavdo.shop',
-  'http://localhost:3000',
-  'http://127.0.0.1:3000',
-  'http://localhost:5173',
-  'http://127.0.0.1:5173',
+  // Локальные адреса разработки не принимаются на боевом сервере.
+  ...(process.env.NODE_ENV === 'production' ? [] : [
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+  ]),
   ...(process.env.ADMIN_ALLOWED_ORIGINS || '')
     .split(',')
     .map((origin) => origin.trim())
@@ -123,6 +127,10 @@ app.use((req, res, next) => {
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+  // JSON-ответы API не должны исполняться как страница; HTML-страницы SEO запрещено встраивать во фреймы.
+  res.setHeader('Content-Security-Policy', req.path.startsWith('/api/')
+    ? "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    : "frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'");
   if (process.env.NODE_ENV === 'production' && req.secure) {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   }
@@ -3168,7 +3176,7 @@ app.get('/api/products', (req, res) => {
       has_more: offset + products.length < total,
     });
   } catch (err: any) {
-    return res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: 'Не удалось загрузить товары' });
   }
 });
 
@@ -3601,20 +3609,22 @@ app.get('/api/products/:id/related', (req, res) => {
     return res.json({ products: relatedProducts });
   } catch (err: any) {
     console.error('[Related Products Error]', err);
-    return res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: 'Не удалось загрузить похожие товары' });
   }
 });
 
 // Увеличение счетчика просмотров товара
-app.post('/api/products/:id/view', (req, res) => {
+const productViewRateLimiter = rateLimit({ windowMs: 60 * 1000, limit: 60, standardHeaders: 'draft-8', legacyHeaders: false });
+app.post('/api/products/:id/view', productViewRateLimiter, (req, res) => {
   try {
     const id = Number(req.params.id);
-    if (!id) return res.status(400).json({ error: 'Некорректный ID' });
+    if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ error: 'Некорректный ID' });
 
-    db.prepare('UPDATE products SET views_count = COALESCE(views_count, 0) + 1 WHERE id = ?').run(id);
+    db.prepare("UPDATE products SET views_count = COALESCE(views_count, 0) + 1 WHERE id = ? AND status = 'active'").run(id);
     return res.json({ success: true });
   } catch (err: any) {
-    return res.status(500).json({ error: err.message });
+    console.error('[Product View Error]', err);
+    return res.status(500).json({ error: 'Не удалось обновить счётчик просмотров' });
   }
 });
 
@@ -3953,7 +3963,7 @@ app.post('/api/orders', orderCreationRateLimiter, (req, res) => {
     });
   } catch (err: any) {
     console.error('[Create Order Error]', err);
-    return res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: 'Не удалось оформить заказ. Попробуйте ещё раз.' });
   }
 });
 
@@ -5127,7 +5137,14 @@ async function drainImportQueue(): Promise<void> {
 
 // 8. ИНТЕЛЛЕКТУАЛЬНЫЙ ИМПОРТ ИЗ CHROME-РАСШИРЕНИЯ
 app.post('/api/add-product', (req, res, next) => {
-  if (req.body?.automatic_ai !== true) return next();
+  if (req.body?.automatic_ai !== true) {
+    // Ручной импорт из админки: только для вошедшего администратора и только с разрешённого источника.
+    if (!isAllowedOrigin(req, req.headers.origin)) {
+      return res.status(403).json({ status: 'error', message: 'Источник запроса не разрешён' });
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    return requireAdmin(req, res, next);
+  }
   if (!validExtensionImportKey(req)) {
     return res.status(401).json({ status: 'error', message: 'Привяжите расширение в настройках админки перед импортом.' });
   }
@@ -5171,6 +5188,9 @@ app.post('/api/add-product', (req, res, next) => {
     }
     if (raw_html_text.length > MAX_IMPORT_HTML_LENGTH) {
       return res.status(400).json({ status: 'error', message: 'Код страницы слишком большой: максимум 2 000 000 символов.' });
+    }
+    if (normalizeProductSourceLink(original_link) === undefined) {
+      return res.status(400).json({ status: 'error', message: 'Ссылка на товар должна начинаться с http:// или https://.' });
     }
     if (automatic_ai === true) {
       const existingImport = findImportedProductBySourceLink(original_link);
@@ -6001,7 +6021,7 @@ app.get('/api/categories', (_req, res) => {
     }));
     return res.json({ tree, all });
   } catch (err: any) {
-    return res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: 'Не удалось загрузить категории' });
   }
 });
 
@@ -6548,7 +6568,7 @@ app.post('/api/search-by-image', imageSearchRateLimiter, async (req, res) => {
     });
   } catch (err: any) {
     console.error('[Search By Image Error]', err);
-    return res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: 'Не удалось выполнить поиск по фото' });
   }
 });
 
@@ -7965,7 +7985,6 @@ app.get('/api/ping', (_req, res) => {
   res.json({
     status: 'ok',
     service: 'M.Savdo Enterprise API',
-    gemini_enabled: !!aiClient,
     time: new Date().toISOString()
   });
 });

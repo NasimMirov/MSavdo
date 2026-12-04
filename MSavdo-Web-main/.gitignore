@@ -8,3 +8,11 @@ coverage/
 !.env.example
 
 uploads/
+
+# Базы, бэкапы и рабочие файлы не должны попадать в репозиторий
+msavdo.db
+msavdo.db-*
+*.db-wal
+*.db-shm
+*.zip
+.scratch/

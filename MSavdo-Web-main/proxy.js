@@ -1,5 +1,6 @@
 import { next } from '@vercel/functions';
 import { renderHomeCatalog } from './seo-home.js';
+import { storefrontHeaders } from './security-headers.js';
 
 const catalogUrl = 'https://api.msavdo.shop/api/seo/home';
 const rootPlaceholder = '<div id="root"><p>M.Savdo (МСавдо) — Маркази Савдо. <a href="/catalog/1">Открыть каталог товаров</a>.</p></div>';
@@ -34,6 +35,7 @@ export default async function proxy(request) {
       : renderedHtml;
     return new Response(seoHtml, {
       headers: {
+        ...storefrontHeaders,
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'private, no-store',
         ...(hasProductQuery ? { 'X-Robots-Tag': 'noindex, follow' } : {}),
