@@ -23,20 +23,21 @@ html[data-theme="dark"] {
   --surface-glass-strong: rgba(12, 16, 13, 0.9);
 }
 
-/* Page backdrop: the same leaf photo in light and dark themes, its lighting untouched. */
+/* Page backdrop: the same leaf photo in light and dark themes, dimmed so cards and text stand out. */
+:root { --leaf-shade: linear-gradient(rgba(0, 0, 0, 0.42), rgba(0, 0, 0, 0.42)); }
 .site-backdrop {
   position: fixed;
   inset: 0;
   z-index: -1;
   pointer-events: none;
   background-color: #0b2a17;
-  background-image: url("/backgrounds/leaves-tall.webp");
+  background-image: var(--leaf-shade), url("/backgrounds/leaves-tall.webp");
   background-size: cover;
   background-position: center;
   animation: backdrop-in 900ms ease-out both;
 }
 @media (min-aspect-ratio: 3/4) {
-  .site-backdrop { background-image: url("/backgrounds/leaves-wide.webp"); }
+  .site-backdrop { background-image: var(--leaf-shade), url("/backgrounds/leaves-wide.webp"); }
 }
 .site-backdrop[data-surface="admin"] {
   background-color: #f3f6f1;
@@ -175,7 +176,7 @@ html[data-theme="dark"] .menu-field {
 /* Menu drawer photo. */
 .menu-photo {
   background-color: #0b2a17;
-  background-image: linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, 0.18) 55%, rgba(0, 0, 0, 0.38) 100%), url("/backgrounds/leaves-tall.webp");
+  background-image: linear-gradient(180deg, rgba(0, 0, 0, 0.42) 0%, rgba(0, 0, 0, 0.55) 55%, rgba(0, 0, 0, 0.7) 100%), url("/backgrounds/leaves-tall.webp");
   background-size: cover;
   background-position: center;
 }
@@ -183,7 +184,7 @@ html[data-theme="dark"] .menu-field {
 /* Category sheet body: the same leaf photo as the page, tiles sit on it as frosted cards. */
 .leaf-surface {
   background-color: #0b2a17;
-  background-image: url("/backgrounds/leaves-tall.webp");
+  background-image: var(--leaf-shade), url("/backgrounds/leaves-tall.webp");
   background-size: cover;
   background-position: center;
 }

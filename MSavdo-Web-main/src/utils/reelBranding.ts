@@ -29,8 +29,15 @@ export async function findReelBrandAssets(promoVideo: string): Promise<ReelBrand
  * `eof_action=repeat` keeps the badge from the last frame for the rest of a longer clip;
  * the output still ends with the clip, never with the promo.
  */
+/** Share of the clip width the promo takes: a little smaller than full width so it covers less of the product. */
+export const REEL_PROMO_SCALE = 0.84;
+
 export function reelBrandFilter(): string {
-  return '[base][1:v]overlay=0:0:eof_action=repeat:format=auto,format=yuv420p[v]';
+  // Scaled down around the top centre; the small top offset keeps it below the Reels/TikTok top bar as before.
+  const width = Math.round(720 * REEL_PROMO_SCALE / 2) * 2;
+  const x = (720 - width) / 2;
+  const y = Math.round(130 * (1 - REEL_PROMO_SCALE));
+  return `[1:v]scale=${width}:-2:flags=lanczos[promo];[base][promo]overlay=${x}:${y}:eof_action=repeat:format=auto,format=yuv420p[v]`;
 }
 
 /**

@@ -37,6 +37,7 @@ import { isWatermarkedUpload, productImageToken, renderProductWatermark, saveWat
 import { shouldSeedDemoProducts } from './src/utils/demoSeed.js';
 import { catalogSearchCondition, catalogSearchTerms, escapeSearchLike } from './src/utils/catalogSearch.js';
 import { SOMON_CATEGORIES } from './src/data/somonCategories.js';
+import { buildChatPrompt, chatTerms, cleanChatReply, rankChatKnowledge, rankChatProducts, type ChatCatalogItem, type ChatHistoryItem, type ChatKnowledgeItem } from './src/utils/chatAssistant.js';
 import { SOMON_REQUIRED_ATTRIBUTES } from './src/data/somonRequiredAttributes.js';
 import { getSomonRequiredSlugs, getSomonRubricFeatures, resolveSomonAttributeValues } from './src/utils/somonAttributes.js';
 
@@ -142,7 +143,7 @@ app.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
   }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Requested-With, X-Msavdo-Import-Key');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Requested-With, X-Msavdo-Import-Key, X-Chat-Token');
   if (req.method === 'OPTIONS') {
     if (isAdminApi && origin && !allowedOrigin) return res.sendStatus(403);
     return res.sendStatus(200);
@@ -311,6 +312,8 @@ try {
 try {
   db.exec('ALTER TABLE products ADD COLUMN views_count INTEGER DEFAULT 0;');
 } catch (_) {}
+// Products go to the Somon.tj XML feed unless the admin switches this off in the product editor.
+try { db.exec('ALTER TABLE products ADD COLUMN somon_publish INTEGER NOT NULL DEFAULT 1;'); } catch (_) {}
 for (const column of ['brand TEXT', 'manufacturer TEXT', 'gtin TEXT', 'mpn TEXT']) {
   try { db.exec(`ALTER TABLE products ADD COLUMN ${column};`); } catch (_) {}
 }
@@ -2736,6 +2739,465 @@ app.use('/api/admin', (req, res, next) => {
   return requireAdmin(req, res, next);
 });
 
+// ==========================================
+// ЧАТ С ПОКУПАТЕЛЯМИ: ИИ-ПОМОЩНИК И ДИСПЕТЧЕР
+// ==========================================
+// The customer writes on the site; the local AI on the owner's laptop answers through a small agent
+// (scripts/chat-ai-agent.mjs) that polls this server, so the laptop needs no open port. When the
+// laptop is off nobody claims the chat and the admin answers from the dispatcher. Every admin answer
+// becomes a learned answer the AI reuses for similar questions.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS chat_conversations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_hash TEXT NOT NULL UNIQUE,
+    name TEXT,
+    phone TEXT,
+    status TEXT NOT NULL DEFAULT 'open',
+    ai_enabled INTEGER NOT NULL DEFAULT 1,
+    admin_unread INTEGER NOT NULL DEFAULT 0,
+    product_id INTEGER,
+    ai_claim_id TEXT,
+    ai_claim_until INTEGER NOT NULL DEFAULT 0,
+    ai_failures INTEGER NOT NULL DEFAULT 0,
+    last_message_at INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE IF NOT EXISTS chat_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id INTEGER NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    text TEXT NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS idx_chat_messages_conversation ON chat_messages(conversation_id, id);
+  CREATE INDEX IF NOT EXISTS idx_chat_conversations_last ON chat_conversations(last_message_at);
+  CREATE TABLE IF NOT EXISTS chat_knowledge (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    question TEXT NOT NULL,
+    answer TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'manual',
+    uses INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0
+  );
+`);
+if (!getSetting('chat_agent_token', '')) setSetting('chat_agent_token', crypto.randomBytes(24).toString('base64url'));
+
+const CHAT_TOKEN_RE = /^[A-Za-z0-9_-]{24,80}$/;
+const CHAT_MESSAGE_MAX = 1000;
+const CHAT_AGENT_ONLINE_MS = 45_000;
+const CHAT_AI_CLAIM_MS = 150_000;
+const CHAT_AI_MAX_AGE_MS = 12 * 60 * 60_000;
+const CHAT_AI_DEBOUNCE_MS = 1500;
+const chatSiteUrl = (process.env.PUBLIC_SITE_URL || 'https://msavdo.shop').replace(/\/+$/, '');
+let chatAgentSeenAt = 0;
+let chatAgentModel = '';
+let chatCatalogCache: { at: number; items: ChatCatalogItem[]; categories: string[] } | null = null;
+
+type ChatMessageRow = { id: number; role: string; text: string; created_at: number };
+type ChatConversationRow = {
+  id: number; name: string | null; phone: string | null; status: string; ai_enabled: number; admin_unread: number;
+  product_id: number | null; ai_claim_id: string | null; ai_claim_until: number; ai_failures: number; last_message_at: number; created_at: number;
+};
+
+function chatTokenHash(req: express.Request): string | null {
+  const token = String(req.get('x-chat-token') || '').trim();
+  if (!CHAT_TOKEN_RE.test(token)) return null;
+  return crypto.createHash('sha256').update(`chat:${token}`).digest('hex');
+}
+
+function chatText(value: unknown, max = CHAT_MESSAGE_MAX): string {
+  return typeof value === 'string' ? value.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000B-\u001F\u007F]/g, '').trim().slice(0, max) : '';
+}
+
+function chatAiGloballyEnabled(): boolean {
+  return getSetting('chat_ai_enabled', '1') === '1';
+}
+
+function chatAgentOnline(): boolean {
+  return Date.now() - chatAgentSeenAt < CHAT_AGENT_ONLINE_MS;
+}
+
+function chatCatalog(): { items: ChatCatalogItem[]; categories: string[] } {
+  if (chatCatalogCache && Date.now() - chatCatalogCache.at < 5 * 60_000) return chatCatalogCache;
+  const rows = db.prepare(`
+    SELECT p.id, p.title, p.delivery_type, COALESCE(c.name, '') AS category,
+           COALESCE(MIN(CASE WHEN v.price_tjs > 0 THEN v.price_tjs END), 0) AS min_price,
+           COALESCE(MAX(CASE WHEN v.price_tjs > 0 THEN v.price_tjs END), 0) AS max_price
+    FROM products p
+    LEFT JOIN categories c ON c.id = p.category_id
+    LEFT JOIN product_variants v ON v.product_id = p.id
+    WHERE p.status = 'active'
+    GROUP BY p.id
+  `).all() as Array<{ id: number; title: string; delivery_type: string | null; category: string; min_price: number; max_price: number }>;
+  const items = rows.map((row) => ({
+    id: row.id, title: row.title || '', category: row.category || '', minPrice: Number(row.min_price) || 0,
+    maxPrice: Number(row.max_price) || 0, inStock: row.delivery_type === 'stock',
+  }));
+  const categories = (db.prepare("SELECT name FROM categories WHERE parent_id IS NULL ORDER BY name").all() as Array<{ name: string }>).map((row) => row.name).filter(Boolean);
+  chatCatalogCache = { at: Date.now(), items, categories };
+  return chatCatalogCache;
+}
+
+function chatMessagesAfter(conversationId: number, after: number, limit = 100): ChatMessageRow[] {
+  return db.prepare('SELECT id, role, text, created_at FROM chat_messages WHERE conversation_id = ? AND id > ? ORDER BY id ASC LIMIT ?')
+    .all(conversationId, after, limit) as ChatMessageRow[];
+}
+
+function addChatMessage(conversationId: number, role: 'customer' | 'ai' | 'admin', text: string): ChatMessageRow {
+  const now = Date.now();
+  const result = db.prepare('INSERT INTO chat_messages (conversation_id, role, text, created_at) VALUES (?, ?, ?, ?)').run(conversationId, role, text, now);
+  db.prepare(`UPDATE chat_conversations SET last_message_at = ?, status = 'open',
+    admin_unread = CASE WHEN ? = 'customer' THEN admin_unread + 1 ELSE admin_unread END WHERE id = ?`).run(now, role, conversationId);
+  return { id: Number(result.lastInsertRowid), role, text, created_at: now };
+}
+
+function lastChatMessage(conversationId: number): ChatMessageRow | undefined {
+  return db.prepare('SELECT id, role, text, created_at FROM chat_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1').get(conversationId) as ChatMessageRow | undefined;
+}
+
+/** The customer's messages since the shop last answered: the question an answer belongs to. */
+function pendingCustomerQuestion(conversationId: number, beforeId = Number.MAX_SAFE_INTEGER): string {
+  const rows = db.prepare('SELECT role, text FROM chat_messages WHERE conversation_id = ? AND id < ? ORDER BY id DESC LIMIT 8').all(conversationId, beforeId) as Array<{ role: string; text: string }>;
+  const question: string[] = [];
+  for (const row of rows) {
+    if (row.role !== 'customer') break;
+    question.unshift(row.text);
+  }
+  return question.join('\n').slice(0, 1000);
+}
+
+function learnChatAnswer(question: string, answer: string, source: 'admin_reply' | 'manual' | 'approved_ai'): number | null {
+  const q = chatText(question, 1000);
+  const a = chatText(answer, 2000);
+  if (!q || !a || !chatTerms(q).length) return null;
+  const now = Date.now();
+  const same = db.prepare('SELECT id FROM chat_knowledge WHERE question = ?').get(q) as { id: number } | undefined;
+  if (same) {
+    db.prepare('UPDATE chat_knowledge SET answer = ?, source = ?, updated_at = ? WHERE id = ?').run(a, source, now, same.id);
+    return same.id;
+  }
+  const result = db.prepare('INSERT INTO chat_knowledge (question, answer, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run(q, a, source, now, now);
+  // A bounded memory: the oldest unused automatic answers go first.
+  db.prepare(`DELETE FROM chat_knowledge WHERE id IN (
+    SELECT id FROM chat_knowledge WHERE source != 'manual' ORDER BY uses ASC, updated_at ASC
+    LIMIT MAX(0, (SELECT COUNT(*) FROM chat_knowledge) - 3000))`).run();
+  return Number(result.lastInsertRowid);
+}
+
+function chatAgentAuthorized(req: express.Request): boolean {
+  const header = String(req.get('authorization') || '');
+  const bearer = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  if (bearer) {
+    const expected = Buffer.from(process.env.CHAT_AGENT_TOKEN || getSetting('chat_agent_token', ''));
+    const given = Buffer.from(bearer);
+    return expected.length > 0 && expected.length === given.length && crypto.timingSafeEqual(expected, given);
+  }
+  // The admin panel open on the laptop can answer too: it has the admin session and reaches Ollama itself.
+  const token = getAdminCookie(req);
+  return Boolean(token && verifyAdminJwt(token) && isAllowedOrigin(req, req.headers.origin));
+}
+
+const chatSendLimiter = rateLimit({ windowMs: 60 * 1000, limit: 20, standardHeaders: 'draft-8', legacyHeaders: false });
+const chatPollLimiter = rateLimit({ windowMs: 60 * 1000, limit: 90, standardHeaders: 'draft-8', legacyHeaders: false });
+const chatAgentLimiter = rateLimit({ windowMs: 60 * 1000, limit: 240, standardHeaders: 'draft-8', legacyHeaders: false });
+
+function chatStatusPayload(conversation: ChatConversationRow | undefined) {
+  const last = conversation ? lastChatMessage(conversation.id) : undefined;
+  const aiOn = chatAiGloballyEnabled() && (!conversation || conversation.ai_enabled === 1);
+  return {
+    agent_online: aiOn && chatAgentOnline(),
+    ai_pending: Boolean(aiOn && chatAgentOnline() && last?.role === 'customer' && Date.now() - last.created_at < CHAT_AI_MAX_AGE_MS),
+    whatsapp: getSetting('whatsapp_phone', '992444431').replace(/[^0-9]/g, ''),
+  };
+}
+
+app.get('/api/chat/messages', chatPollLimiter, (req, res) => {
+  const tokenHash = chatTokenHash(req);
+  if (!tokenHash) return res.status(400).json({ error: 'Некорректный ключ чата.' });
+  const after = Math.max(0, Number(req.query.after) || 0);
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    const conversation = db.prepare('SELECT * FROM chat_conversations WHERE token_hash = ?').get(tokenHash) as ChatConversationRow | undefined;
+    const messages = conversation ? chatMessagesAfter(conversation.id, after) : [];
+    return res.json({ messages, ...chatStatusPayload(conversation) });
+  } catch (error) {
+    console.error('[Chat] poll', error);
+    return res.status(500).json({ error: 'Не удалось загрузить сообщения.' });
+  }
+});
+
+app.post('/api/chat/messages', chatSendLimiter, (req, res) => {
+  const tokenHash = chatTokenHash(req);
+  if (!tokenHash) return res.status(400).json({ error: 'Некорректный ключ чата.' });
+  const text = chatText(req.body?.text);
+  if (!text) return res.status(400).json({ error: 'Напишите сообщение.' });
+  const productId = Number(req.body?.product_id);
+  try {
+    const now = Date.now();
+    let conversation = db.prepare('SELECT * FROM chat_conversations WHERE token_hash = ?').get(tokenHash) as ChatConversationRow | undefined;
+    if (!conversation) {
+      db.prepare('INSERT INTO chat_conversations (token_hash, product_id, last_message_at, created_at) VALUES (?, ?, ?, ?)')
+        .run(tokenHash, Number.isSafeInteger(productId) && productId > 0 ? productId : null, now, now);
+      conversation = db.prepare('SELECT * FROM chat_conversations WHERE token_hash = ?').get(tokenHash) as ChatConversationRow;
+    } else if (Number.isSafeInteger(productId) && productId > 0) {
+      db.prepare('UPDATE chat_conversations SET product_id = ? WHERE id = ?').run(productId, conversation.id);
+    }
+    const recent = db.prepare("SELECT COUNT(*) AS count FROM chat_messages WHERE conversation_id = ? AND role = 'customer' AND created_at > ?")
+      .get(conversation.id, now - 60 * 60_000) as { count: number };
+    if (recent.count >= 60) return res.status(429).json({ error: 'Слишком много сообщений. Напишите нам в WhatsApp.' });
+    const message = addChatMessage(conversation.id, 'customer', text);
+    const name = chatText(req.body?.name, 80);
+    const phone = chatText(req.body?.phone, 30).replace(/[^0-9+]/g, '');
+    if (name || phone) db.prepare('UPDATE chat_conversations SET name = COALESCE(NULLIF(?, \'\'), name), phone = COALESCE(NULLIF(?, \'\'), phone) WHERE id = ?').run(name, phone, conversation.id);
+    return res.json({ message, ...chatStatusPayload(conversation) });
+  } catch (error) {
+    console.error('[Chat] send', error);
+    return res.status(500).json({ error: 'Не удалось отправить сообщение.' });
+  }
+});
+
+// --- The local AI agent (the owner's laptop) ---
+app.post('/api/chat-agent/claim', chatAgentLimiter, (req, res) => {
+  if (!chatAgentAuthorized(req)) return res.status(401).json({ error: 'Неверный ключ агента.' });
+  chatAgentSeenAt = Date.now();
+  chatAgentModel = chatText(req.body?.model, 80);
+  res.setHeader('Cache-Control', 'no-store');
+  if (!chatAiGloballyEnabled()) return res.json({ idle: true, reason: 'disabled' });
+  try {
+    const now = Date.now();
+    const conversation = db.prepare(`
+      SELECT c.* FROM chat_conversations c
+      JOIN chat_messages m ON m.id = (SELECT MAX(id) FROM chat_messages WHERE conversation_id = c.id)
+      WHERE c.ai_enabled = 1 AND c.ai_claim_until < ? AND m.role = 'customer' AND m.created_at > ? AND m.created_at < ?
+      ORDER BY m.created_at ASC LIMIT 1
+    `).get(now, now - CHAT_AI_MAX_AGE_MS, now - CHAT_AI_DEBOUNCE_MS) as ChatConversationRow | undefined;
+    if (!conversation) return res.json({ idle: true });
+    const claimId = crypto.randomUUID();
+    const claimed = db.prepare('UPDATE chat_conversations SET ai_claim_id = ?, ai_claim_until = ? WHERE id = ? AND ai_claim_until < ?')
+      .run(claimId, now + CHAT_AI_CLAIM_MS, conversation.id, now);
+    if (!claimed.changes) return res.json({ idle: true });
+    const history = (db.prepare('SELECT role, text FROM chat_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 12').all(conversation.id) as Array<{ role: string; text: string }>)
+      .reverse()
+      .filter((row) => row.role === 'customer' || row.role === 'ai' || row.role === 'admin') as ChatHistoryItem[];
+    const recentQuestion = history.filter((row) => row.role === 'customer').slice(-3).map((row) => row.text).join(' ');
+    const catalog = chatCatalog();
+    let products = rankChatProducts(catalog.items, recentQuestion, 8);
+    if (conversation.product_id) {
+      const viewed = catalog.items.find((item) => item.id === conversation.product_id);
+      if (viewed && !products.some((item) => item.id === viewed.id)) products = [viewed, ...products].slice(0, 8);
+    }
+    const knowledgeRows = db.prepare('SELECT id, question, answer, uses FROM chat_knowledge ORDER BY updated_at DESC LIMIT 3000').all() as ChatKnowledgeItem[];
+    const knowledge = rankChatKnowledge(knowledgeRows, recentQuestion, 4);
+    if (knowledge.length) {
+      const bump = db.prepare('UPDATE chat_knowledge SET uses = uses + 1 WHERE id = ?');
+      for (const item of knowledge) bump.run(item.id);
+    }
+    const messages = buildChatPrompt({
+      siteUrl: chatSiteUrl,
+      whatsapp: getSetting('whatsapp_phone', '992444431').replace(/[^0-9]/g, ''),
+      catalogSize: catalog.items.length,
+      categories: catalog.categories,
+      products,
+      knowledge,
+      history,
+      instructions: getSetting('chat_ai_instructions', ''),
+    });
+    return res.json({ claim_id: claimId, conversation_id: conversation.id, messages, options: { temperature: 0.3, num_predict: 450 } });
+  } catch (error) {
+    console.error('[Chat agent] claim', error);
+    return res.status(500).json({ error: 'Не удалось выдать задачу.' });
+  }
+});
+
+app.post('/api/chat-agent/reply', chatAgentLimiter, (req, res) => {
+  if (!chatAgentAuthorized(req)) return res.status(401).json({ error: 'Неверный ключ агента.' });
+  chatAgentSeenAt = Date.now();
+  const conversationId = Number(req.body?.conversation_id);
+  const claimId = chatText(req.body?.claim_id, 64);
+  const failed = req.body?.error !== undefined;
+  const text = cleanChatReply(chatText(req.body?.text, 4000));
+  try {
+    const conversation = db.prepare('SELECT * FROM chat_conversations WHERE id = ?').get(conversationId) as ChatConversationRow | undefined;
+    if (!conversation || !claimId || conversation.ai_claim_id !== claimId) return res.status(409).json({ error: 'Задача уже неактуальна.' });
+    if (failed || !text) {
+      const failures = conversation.ai_failures + 1;
+      // A failed answer is retried after a pause; after three failures the chat waits for the admin.
+      db.prepare('UPDATE chat_conversations SET ai_claim_id = NULL, ai_claim_until = ?, ai_failures = ? WHERE id = ?')
+        .run(failures >= 3 ? Date.now() + CHAT_AI_MAX_AGE_MS : Date.now() + 60_000, failures, conversationId);
+      console.warn('[Chat agent] failed', conversationId, chatText(req.body?.error, 200));
+      return res.json({ ok: true });
+    }
+    // The admin answered while the AI was thinking: the AI answer is dropped.
+    if (lastChatMessage(conversationId)?.role !== 'customer' || conversation.ai_enabled !== 1) {
+      db.prepare('UPDATE chat_conversations SET ai_claim_id = NULL, ai_claim_until = 0 WHERE id = ?').run(conversationId);
+      return res.json({ ok: true, dropped: true });
+    }
+    addChatMessage(conversationId, 'ai', text);
+    db.prepare('UPDATE chat_conversations SET ai_claim_id = NULL, ai_claim_until = 0, ai_failures = 0 WHERE id = ?').run(conversationId);
+    return res.json({ ok: true });
+  } catch (error) {
+    console.error('[Chat agent] reply', error);
+    return res.status(500).json({ error: 'Не удалось сохранить ответ.' });
+  }
+});
+
+// --- Admin dispatcher ---
+app.get('/api/admin/chats', (req, res) => {
+  const status = req.query.status === 'closed' ? 'closed' : req.query.status === 'all' ? 'all' : 'open';
+  try {
+    const rows = db.prepare(`
+      SELECT c.id, c.name, c.phone, c.status, c.ai_enabled, c.admin_unread, c.product_id, c.last_message_at, c.created_at,
+             p.title AS product_title,
+             (SELECT text FROM chat_messages WHERE conversation_id = c.id ORDER BY id DESC LIMIT 1) AS last_text,
+             (SELECT role FROM chat_messages WHERE conversation_id = c.id ORDER BY id DESC LIMIT 1) AS last_role,
+             (SELECT COUNT(*) FROM chat_messages WHERE conversation_id = c.id) AS message_count
+      FROM chat_conversations c
+      LEFT JOIN products p ON p.id = c.product_id
+      ${status === 'all' ? '' : 'WHERE c.status = ?'}
+      ORDER BY c.last_message_at DESC LIMIT 300
+    `).all(...(status === 'all' ? [] : [status]));
+    const unread = db.prepare("SELECT COALESCE(SUM(admin_unread), 0) AS total FROM chat_conversations WHERE status = 'open'").get() as { total: number };
+    return res.json({
+      chats: rows,
+      unread_total: Number(unread.total) || 0,
+      agent: { online: chatAgentOnline(), last_seen: chatAgentSeenAt || null, model: chatAgentModel },
+      ai_enabled: chatAiGloballyEnabled(),
+    });
+  } catch (error) {
+    console.error('[Admin chats]', error);
+    return res.status(500).json({ error: 'Не удалось загрузить чаты.' });
+  }
+});
+
+app.get('/api/admin/chats/:id', (req, res) => {
+  const id = Number(req.params.id);
+  try {
+    const conversation = db.prepare(`SELECT c.id, c.name, c.phone, c.status, c.ai_enabled, c.admin_unread, c.product_id, c.ai_claim_until,
+      c.last_message_at, c.created_at, p.title AS product_title FROM chat_conversations c LEFT JOIN products p ON p.id = c.product_id WHERE c.id = ?`).get(id);
+    if (!conversation) return res.status(404).json({ error: 'Чат не найден.' });
+    const after = Math.max(0, Number(req.query.after) || 0);
+    const messages = after
+      ? chatMessagesAfter(id, after, 300)
+      : (db.prepare('SELECT id, role, text, created_at FROM chat_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 300').all(id) as ChatMessageRow[]).reverse();
+    db.prepare('UPDATE chat_conversations SET admin_unread = 0 WHERE id = ?').run(id);
+    return res.json({ conversation, messages, ai_thinking: (conversation as { ai_claim_until: number }).ai_claim_until > Date.now() });
+  } catch (error) {
+    console.error('[Admin chat]', error);
+    return res.status(500).json({ error: 'Не удалось открыть чат.' });
+  }
+});
+
+app.post('/api/admin/chats/:id/messages', (req, res) => {
+  const id = Number(req.params.id);
+  const text = chatText(req.body?.text, 2000);
+  if (!text) return res.status(400).json({ error: 'Напишите ответ.' });
+  try {
+    const conversation = db.prepare('SELECT id FROM chat_conversations WHERE id = ?').get(id);
+    if (!conversation) return res.status(404).json({ error: 'Чат не найден.' });
+    const question = pendingCustomerQuestion(id);
+    const message = addChatMessage(id, 'admin', text);
+    db.prepare('UPDATE chat_conversations SET admin_unread = 0, ai_claim_id = NULL, ai_claim_until = 0, ai_failures = 0 WHERE id = ?').run(id);
+    const learned = req.body?.learn === false ? null : learnChatAnswer(question, text, 'admin_reply');
+    return res.json({ message, learned: learned !== null });
+  } catch (error) {
+    console.error('[Admin chat] reply', error);
+    return res.status(500).json({ error: 'Не удалось отправить ответ.' });
+  }
+});
+
+app.patch('/api/admin/chats/:id', (req, res) => {
+  const id = Number(req.params.id);
+  try {
+    const current = db.prepare('SELECT id FROM chat_conversations WHERE id = ?').get(id);
+    if (!current) return res.status(404).json({ error: 'Чат не найден.' });
+    if (typeof req.body?.ai_enabled === 'boolean') {
+      db.prepare('UPDATE chat_conversations SET ai_enabled = ?, ai_failures = 0, ai_claim_until = 0, ai_claim_id = NULL WHERE id = ?').run(req.body.ai_enabled ? 1 : 0, id);
+    }
+    if (req.body?.status === 'open' || req.body?.status === 'closed') {
+      db.prepare('UPDATE chat_conversations SET status = ?, admin_unread = 0 WHERE id = ?').run(req.body.status, id);
+    }
+    if (typeof req.body?.name === 'string') db.prepare('UPDATE chat_conversations SET name = ? WHERE id = ?').run(chatText(req.body.name, 80) || null, id);
+    if (typeof req.body?.phone === 'string') db.prepare('UPDATE chat_conversations SET phone = ? WHERE id = ?').run(chatText(req.body.phone, 30).replace(/[^0-9+]/g, '') || null, id);
+    return res.json({ ok: true });
+  } catch (error) {
+    console.error('[Admin chat] update', error);
+    return res.status(500).json({ error: 'Не удалось изменить чат.' });
+  }
+});
+
+app.delete('/api/admin/chats/:id', (req, res) => {
+  const id = Number(req.params.id);
+  try {
+    db.prepare('DELETE FROM chat_messages WHERE conversation_id = ?').run(id);
+    const result = db.prepare('DELETE FROM chat_conversations WHERE id = ?').run(id);
+    if (!result.changes) return res.status(404).json({ error: 'Чат не найден.' });
+    return res.json({ ok: true });
+  } catch (error) {
+    console.error('[Admin chat] delete', error);
+    return res.status(500).json({ error: 'Не удалось удалить чат.' });
+  }
+});
+
+// An AI answer the admin approved becomes a learned answer too.
+app.post('/api/admin/chats/:id/approve/:messageId', (req, res) => {
+  const id = Number(req.params.id);
+  const messageId = Number(req.params.messageId);
+  try {
+    const message = db.prepare("SELECT id, text FROM chat_messages WHERE id = ? AND conversation_id = ? AND role = 'ai'").get(messageId, id) as { id: number; text: string } | undefined;
+    if (!message) return res.status(404).json({ error: 'Ответ ИИ не найден.' });
+    const learned = learnChatAnswer(pendingCustomerQuestion(id, messageId), message.text, 'approved_ai');
+    if (learned === null) return res.status(400).json({ error: 'Перед этим ответом нет вопроса покупателя.' });
+    return res.json({ ok: true, id: learned });
+  } catch (error) {
+    console.error('[Admin chat] approve', error);
+    return res.status(500).json({ error: 'Не удалось сохранить ответ.' });
+  }
+});
+
+app.get('/api/admin/chat-settings', (_req, res) => {
+  return res.json({
+    ai_enabled: chatAiGloballyEnabled(),
+    instructions: getSetting('chat_ai_instructions', ''),
+    agent_token: process.env.CHAT_AGENT_TOKEN ? '' : getSetting('chat_agent_token', ''),
+    agent_token_from_env: Boolean(process.env.CHAT_AGENT_TOKEN),
+    agent: { online: chatAgentOnline(), last_seen: chatAgentSeenAt || null, model: chatAgentModel },
+    server_url: (process.env.PUBLIC_BASE_URL || 'https://api.msavdo.shop').replace(/\/+$/, ''),
+  });
+});
+
+app.put('/api/admin/chat-settings', (req, res) => {
+  if (typeof req.body?.ai_enabled === 'boolean') setSetting('chat_ai_enabled', req.body.ai_enabled ? '1' : '0');
+  if (typeof req.body?.instructions === 'string') setSetting('chat_ai_instructions', chatText(req.body.instructions, 4000));
+  if (req.body?.regenerate_token === true) setSetting('chat_agent_token', crypto.randomBytes(24).toString('base64url'));
+  return res.json({ ok: true });
+});
+
+app.get('/api/admin/chat-knowledge', (_req, res) => {
+  const rows = db.prepare('SELECT id, question, answer, source, uses, updated_at FROM chat_knowledge ORDER BY updated_at DESC LIMIT 1000').all();
+  return res.json({ knowledge: rows });
+});
+
+app.post('/api/admin/chat-knowledge', (req, res) => {
+  const id = learnChatAnswer(req.body?.question, req.body?.answer, 'manual');
+  if (id === null) return res.status(400).json({ error: 'Заполните вопрос (со смыслом) и ответ.' });
+  return res.json({ ok: true, id });
+});
+
+app.put('/api/admin/chat-knowledge/:id', (req, res) => {
+  const question = chatText(req.body?.question, 1000);
+  const answer = chatText(req.body?.answer, 2000);
+  if (!question || !answer) return res.status(400).json({ error: 'Заполните вопрос и ответ.' });
+  const result = db.prepare("UPDATE chat_knowledge SET question = ?, answer = ?, source = 'manual', updated_at = ? WHERE id = ?").run(question, answer, Date.now(), Number(req.params.id));
+  if (!result.changes) return res.status(404).json({ error: 'Запись не найдена.' });
+  return res.json({ ok: true });
+});
+
+app.delete('/api/admin/chat-knowledge/:id', (req, res) => {
+  db.prepare('DELETE FROM chat_knowledge WHERE id = ?').run(Number(req.params.id));
+  return res.json({ ok: true });
+});
+
 app.get('/api/admin/feedback', (req, res) => {
   const before = req.query.before === undefined ? null : Number(req.query.before);
   if (before !== null && (!Number.isSafeInteger(before) || before <= 0)) {
@@ -4636,6 +5098,9 @@ app.post('/api/admin/products', requireAdmin, async (req, res) => {
     `).run(cleanTitle, cleanDesc, cleanSourceLink, categoryId, baseSku, normalizeOptionalProductText(brand, 100), resolveManufacturer({ manufacturer, brand, specifications: parseSpecifications(cleanSpecs), description: cleanDesc }) || null, normalizeGtin(gtin), normalizeOptionalProductText(mpn, 100), cleanStatus, cleanDelivery, mImage, allImages, cleanVideo, JSON.stringify(cleanVideos), cleanVideo, cleanSpecs);
 
     const productId = Number(insertProd.lastInsertRowid);
+    if (req.body?.somon_publish === false || req.body?.somon_publish === 0) {
+      db.prepare('UPDATE products SET somon_publish = 0 WHERE id = ?').run(productId);
+    }
 
     if (cleanStatus === 'active' && getSetting('instagram_auto_publish', '0') === '1') {
       queueInstagramProduct(productId);
@@ -4754,6 +5219,7 @@ app.put('/api/admin/products/:id', requireAdmin, async (req, res) => {
       gtin,
       mpn,
       variants,
+      somon_publish,
     } = req.body;
 
     if (!title || typeof title !== 'string' || !title.trim()) {
@@ -4883,6 +5349,9 @@ app.put('/api/admin/products/:id', requireAdmin, async (req, res) => {
       }) || null,
       gtin === undefined ? existingProd?.gtin || null : normalizeGtin(gtin),
       mpn === undefined ? existingProd?.mpn || null : normalizeOptionalProductText(mpn, 100), id);
+    if (updatedProduct.changes > 0 && somon_publish !== undefined) {
+      db.prepare('UPDATE products SET somon_publish = ? WHERE id = ?').run(somon_publish === false || somon_publish === 0 || somon_publish === '0' ? 0 : 1, id);
+    }
     if (updatedProduct.changes === 0) {
       db.exec('ROLLBACK;');
       return res.status(409).json({ error: 'Товар удалён или не найден. Обновите список товаров.' });
@@ -7189,6 +7658,115 @@ setTimeout(async () => {
   }
 }, 15_000);
 
+// --- Somon.tj: the first product video with the M.Savdo promo, kept in R2 for the XML feed ---
+// Rendered in the background exactly like a Reel (same 9:16 clip, same animation), one at a time and only while
+// no other ffmpeg job runs. The key is `v/<hash>.mp4` so the existing video worker stores and serves it.
+// Somon's XML guide does not document a video field; SOMON_VIDEO_TAG names the tag (default `video`), `off` drops it.
+db.exec(`CREATE TABLE IF NOT EXISTS somon_videos (
+  product_id INTEGER PRIMARY KEY,
+  source_url TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  object_key TEXT,
+  version INTEGER NOT NULL DEFAULT 0,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_at INTEGER NOT NULL DEFAULT 0,
+  error TEXT,
+  updated_at INTEGER NOT NULL DEFAULT 0
+)`);
+/** Bump when the promo or the clip format changes: every Somon video is made again. */
+const SOMON_VIDEO_VERSION = 2;
+const SOMON_VIDEO_MAX_SECONDS = 60;
+const somonVideoTagRaw = (process.env.SOMON_VIDEO_TAG ?? 'video').trim();
+const somonVideoTag = /^(0|off|false|no)$/i.test(somonVideoTagRaw) || !/^[a-z][a-z0-9_]*$/i.test(somonVideoTagRaw) ? '' : somonVideoTagRaw;
+let somonVideoPassRunning = false;
+
+function somonVideoKey(sourceUrl: string): string {
+  return `v/${crypto.createHash('sha256').update(`somon:${SOMON_VIDEO_VERSION}:${sourceUrl}`).digest('hex').slice(0, 32)}.mp4`;
+}
+
+function somonVideoUrl(productId: number): string {
+  if (!somonVideoTag || !VIDEO_CDN_BASE_URL) return '';
+  const row = db.prepare("SELECT object_key FROM somon_videos WHERE product_id = ? AND status = 'done' AND object_key IS NOT NULL").get(productId) as { object_key: string } | undefined;
+  return row ? videoMirrorPublicUrl(VIDEO_CDN_BASE_URL, row.object_key) : '';
+}
+
+async function deleteSomonVideoObject(key: string | null): Promise<void> {
+  if (!key) return;
+  try {
+    await callVideoWorker(`/object?key=${encodeURIComponent(key)}`, { method: 'DELETE' });
+  } catch (error) {
+    console.warn('[Somon video] cleanup', key, error instanceof Error ? error.message : error);
+  }
+}
+
+async function runSomonVideoPass(): Promise<void> {
+  if (!somonVideoTag || somonVideoPassRunning) return;
+  somonVideoPassRunning = true;
+  try {
+    const products = db.prepare("SELECT id, video_url, video_urls, youtube_url FROM products WHERE status = 'active' AND COALESCE(somon_publish, 1) = 1")
+      .all() as Array<{ id: number; video_url: string | null; video_urls: string | null; youtube_url: string | null }>;
+    const wanted = new Map<number, string>();
+    for (const product of products) {
+      const first = normalizeVideoUrls(product.video_urls, product.youtube_url || product.video_url || '').find(isMirrorableVideoUrl);
+      if (first) wanted.set(product.id, first);
+    }
+    const rows = db.prepare('SELECT product_id, source_url, object_key FROM somon_videos').all() as Array<{
+      product_id: number; source_url: string; object_key: string | null;
+    }>;
+    const known = new Set<number>();
+    // Product hidden from Somon, deleted, or its first video changed: the old file goes.
+    for (const row of rows) {
+      if (wanted.get(row.product_id) === row.source_url) { known.add(row.product_id); continue; }
+      await deleteSomonVideoObject(row.object_key);
+      db.prepare('DELETE FROM somon_videos WHERE product_id = ?').run(row.product_id);
+    }
+    const now = Date.now();
+    const register = db.prepare("INSERT OR IGNORE INTO somon_videos (product_id, source_url, status, updated_at) VALUES (?, ?, 'pending', ?)");
+    for (const [productId, sourceUrl] of wanted) {
+      if (!known.has(productId)) register.run(productId, sourceUrl, now);
+    }
+    if (!ffmpegAvailable || reelWorkerRunning || liteVideoRunning || availableMemoryMb() < 200) return;
+    const due = db.prepare(`
+      SELECT s.product_id, s.source_url, s.object_key, s.attempts FROM somon_videos s
+      JOIN video_mirrors m ON m.source_url = s.source_url AND m.status = 'done'
+      WHERE (s.status != 'done' OR s.version < ?) AND s.next_at <= ?
+      ORDER BY s.attempts ASC, s.updated_at ASC LIMIT 1
+    `).get(SOMON_VIDEO_VERSION, now) as { product_id: number; source_url: string; object_key: string | null; attempts: number } | undefined;
+    if (!due) return;
+    reelWorkerRunning = true; // the shared ffmpeg lock: Reels and light copies wait
+    let renderedFile = '';
+    try {
+      const rendered = await renderReelFile(due.source_url, SOMON_VIDEO_MAX_SECONDS);
+      renderedFile = rendered.file;
+      const key = somonVideoKey(due.source_url);
+      await callVideoWorker(`/object?key=${encodeURIComponent(key)}`, { method: 'PUT', body: await fs.promises.readFile(rendered.file) });
+      db.prepare("UPDATE somon_videos SET status = 'done', object_key = ?, version = ?, attempts = 0, error = NULL, updated_at = ? WHERE product_id = ?")
+        .run(key, SOMON_VIDEO_VERSION, Date.now(), due.product_id);
+      if (due.object_key && due.object_key !== key) await deleteSomonVideoObject(due.object_key);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') ffmpegAvailable = false;
+      const attempts = due.attempts + 1;
+      const message = error instanceof Error ? error.message : String(error);
+      // An older finished video stays in the feed while a remake fails.
+      db.prepare("UPDATE somon_videos SET status = CASE WHEN status = 'done' THEN 'done' ELSE 'failed' END, attempts = ?, next_at = ?, error = ?, updated_at = ? WHERE product_id = ?")
+        .run(attempts, nextVideoMirrorAttemptAt(attempts), message.slice(0, 300), Date.now(), due.product_id);
+      console.warn('[Somon video]', due.product_id, message.slice(0, 300));
+    } finally {
+      reelWorkerRunning = false;
+      if (renderedFile) await fs.promises.rm(renderedFile, { force: true });
+    }
+  } catch (error) {
+    console.error('[Somon video]', error);
+  } finally {
+    somonVideoPassRunning = false;
+  }
+}
+
+if (isVideoMirrorEnabled && somonVideoTag) {
+  setTimeout(() => { void runSomonVideoPass(); }, 90_000);
+  setInterval(() => { void runSomonVideoPass(); }, 3 * 60_000);
+}
+
 app.get('/api/admin/instagram/reels', requireAdmin, (_req, res) => {
   const products = db.prepare("SELECT id, title, main_image, images, video_url, video_urls, youtube_url FROM products WHERE status = 'active' ORDER BY id DESC")
     .all() as Array<{ id: number; title: string; main_image: string | null; images: string | null; video_url: string | null; video_urls: string | null; youtube_url: string | null }>;
@@ -8434,7 +9012,7 @@ app.get('/api/admin/somon/feed-report', requireAdmin, (_req, res) => {
              GROUP_CONCAT(DISTINCT NULLIF(v.size, '')) AS variant_sizes
       FROM products p
       LEFT JOIN product_variants v ON v.product_id = p.id
-      WHERE p.status = 'active'
+      WHERE p.status = 'active' AND COALESCE(p.somon_publish, 1) = 1
       GROUP BY p.id
     `).all() as Array<{
       id: number; title: string; description: string | null; specifications: string | null; category_id: number | null; main_image: string | null;
@@ -8516,7 +9094,7 @@ app.get('/somon-feed.xml', (_req, res) => {
              GROUP_CONCAT(DISTINCT NULLIF(v.size, '')) AS variant_sizes
       FROM products p
       LEFT JOIN product_variants v ON v.product_id = p.id
-      WHERE p.status = 'active'
+      WHERE p.status = 'active' AND COALESCE(p.somon_publish, 1) = 1
       GROUP BY p.id
       ORDER BY p.id
     `).all() as Array<{
@@ -8583,6 +9161,8 @@ app.get('/somon-feed.xml', (_req, res) => {
       if (!images.length) continue;
       const imageXml = images.map((image) => `<list-item>${escapeXml(image)}</list-item>`).join('');
       const delivery = product.delivery_type === 'stock' ? '0' : '1';
+      const productVideo = somonVideoUrl(product.id);
+      const videoXml = productVideo ? `      <${somonVideoTag}>${escapeXml(productVideo)}</${somonVideoTag}>\n` : '';
       const itemPayload = `
       <external_id>${product.id}</external_id>
       <images>${imageXml}</images>
@@ -8601,7 +9181,7 @@ app.get('/somon-feed.xml', (_req, res) => {
       <geometry></geometry>
       <title>${escapeXml(title)}</title>
       <chosen_phone>${escapeXml(somonPhone)}</chosen_phone>
-`;
+${videoXml}`;
       const payloadHash = crypto.createHash('sha256').update(itemPayload).digest('hex');
       const previous = getSomonFeedState.get(product.id) as { payload_hash: string; last_update: string } | undefined;
       const lastUpdate = previous?.payload_hash === payloadHash

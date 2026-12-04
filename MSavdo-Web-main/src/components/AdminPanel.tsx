@@ -51,6 +51,7 @@ import { ExportCodeModal } from './ExportCodeModal';
 import { PromotionsAdmin } from './PromotionsAdmin';
 import { ProductDiscountsAdmin } from './ProductDiscountsAdmin';
 import { ProductReviewsAdmin } from './ProductReviewsAdmin';
+import { ChatDispatcher } from './ChatDispatcher';
 import { InstagramReelsAdmin } from './InstagramReelsAdmin';
 import { apiFetch, apiUrl } from '../api';
 import { IMPORT_CHANNEL } from '../utils/marketImport';
@@ -145,7 +146,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const adminFetch = (url: string, options: RequestInit = {}) => apiFetch(url, options);
 
   // Состояния админки
-  const [activeTab, setActiveTab] = useState<'products' | 'orders' | 'visitors' | 'searches' | 'feedback' | 'reviews' | 'promotions' | 'discounts' | 'instagram_reels' | 'gemini_ai' | 'settings' | 'content'>('products');
+  const [activeTab, setActiveTab] = useState<'products' | 'orders' | 'chats' | 'visitors' | 'searches' | 'feedback' | 'reviews' | 'promotions' | 'discounts' | 'instagram_reels' | 'gemini_ai' | 'settings' | 'content'>('products');
+  const [chatUnread, setChatUnread] = useState(0);
+  // Unread chats badge while another tab is open; the dispatcher reports it itself while it is shown.
+  useEffect(() => {
+    if (!isAuthenticated || activeTab === 'chats') return;
+    let cancelled = false;
+    const load = async () => {
+      if (document.visibilityState !== 'visible') return;
+      try {
+        const response = await apiFetch('/api/admin/chats?status=open');
+        if (!response.ok) return;
+        const data = await response.json();
+        if (!cancelled) setChatUnread(Number(data?.unread_total) || 0);
+      } catch { /* offline: next tick */ }
+    };
+    void load();
+    const timer = window.setInterval(load, 20_000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [isAuthenticated, activeTab]);
   const [adminProducts, setAdminProducts] = useState<any[]>([]);
   const [adminProductsTotal, setAdminProductsTotal] = useState(0);
   const [adminProductsHasMore, setAdminProductsHasMore] = useState(false);
@@ -1228,6 +1247,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         : (p.video_url ? [p.video_url] : []),
       youtube_url: p.youtube_url || p.video_url || '',
       video_first: Boolean(p.video_first),
+      somon_publish: p.somon_publish === undefined || p.somon_publish === null ? true : Boolean(Number(p.somon_publish)),
       default_weight_kg: varList[0]?.weight_kg || 0.5,
       specifications: specList,
       variants: varList,
@@ -1917,6 +1937,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         video_url: (Array.isArray(editingProduct.video_urls) ? editingProduct.video_urls[0] : '') || '',
         youtube_url: (Array.isArray(editingProduct.video_urls) ? editingProduct.video_urls[0] : '') || '',
         video_first: Boolean(editingProduct.video_first),
+        somon_publish: editingProduct.somon_publish !== false,
         default_weight_kg: editingProduct.default_weight_kg || 0.5,
         specifications: (editingProduct.specifications || []).filter((s: any) => s.name.trim() && s.value.trim()),
         variants: (editingProduct.variants || []).map((variant: any) => ({
@@ -2363,6 +2384,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       tabs: [
         { id: 'products', label: `${t('adminCatalog')} (${adminProducts.length})`, icon: <Layers className="h-4 w-4 text-emerald-400" />, action: () => setActiveTab('products') },
         { id: 'orders', label: t('adminOrders'), icon: <Package className="h-4 w-4 text-amber-400" />, action: openOrdersTab, badge: orders.length || undefined },
+        { id: 'chats', label: 'Чаты', icon: <MessageSquare className="h-4 w-4 text-emerald-400" />, action: () => setActiveTab('chats'), badge: chatUnread || undefined },
         { id: 'discounts', label: 'Скидки', icon: <Percent className="h-4 w-4 text-amber-500" />, action: () => setActiveTab('discounts') },
         { id: 'promotions', label: 'Акции', icon: <Sparkles className="h-4 w-4 text-purple-400" />, action: () => setActiveTab('promotions') },
         { id: 'instagram_reels', label: 'Reels и TikTok', icon: <Instagram className="h-4 w-4 text-pink-500" />, action: () => setActiveTab('instagram_reels') },
@@ -2621,6 +2643,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         </section>
       )}
       {activeTab === 'reviews' && <ProductReviewsAdmin />}
+      {activeTab === 'chats' && <ChatDispatcher onUnreadChange={setChatUnread} />}
       {activeTab === 'instagram_reels' && <InstagramReelsAdmin onOpenSettings={() => setActiveTab('settings')} />}
       {activeTab === 'content' && (
         <section className="space-y-4 py-4">
@@ -4778,6 +4801,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <option value="draft">draft (Скрыт в черновиках)</option>
                   </select>
                 </div>
+              </div>
+
+              {/* Публикация в Somon.tj */}
+              <div className="flex items-center justify-between gap-3 rounded-2xl border border-sky-200 bg-sky-50 px-4 py-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-sky-950">Публиковать в Somon.tj</p>
+                  <p className="text-[10px] leading-snug text-sky-900/70">
+                    {editingProduct.somon_publish === false
+                      ? 'Выключено: товар не попадёт в XML-ленту Somon, а уже выложенное объявление снимется при следующей проверке ленты.'
+                      : 'Включено: товар уходит в XML-ленту Somon вместе с фото и видео с анимацией M.Savdo.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={editingProduct.somon_publish !== false}
+                  aria-label="Публиковать в Somon.tj"
+                  onClick={() => setEditingProduct({ ...editingProduct, somon_publish: editingProduct.somon_publish === false })}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-sky-400 ${editingProduct.somon_publish !== false ? 'bg-sky-600' : 'bg-slate-300'}`}
+                >
+                  <span className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${editingProduct.somon_publish !== false ? 'translate-x-5' : 'translate-x-0.5'}`} />
+                </button>
               </div>
 
               {/* ВИДЕО: порядок и добавление */}

@@ -16,3 +16,6 @@ msavdo.db-*
 *.db-shm
 *.zip
 .scratch/
+
+# Chat agent key on the owner laptop
+scripts/chat-agent-token.txt

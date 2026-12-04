@@ -23,7 +23,7 @@ test('the promo becomes input #1, read with the libvpx decoder, and the clip fil
 
 test('the badge from the last promo frame stays, and the clip length still wins', () => {
   const filter = reelBrandFilter();
-  assert.match(filter, /^\[base\]\[1:v\]overlay=0:0:/);
+  assert.match(filter, /^\[1:v\]scale=604:-2:flags=lanczos\[promo\];\[base\]\[promo\]overlay=58:21:/);
   assert.match(filter, /eof_action=repeat/);
   assert.doesNotMatch(filter, /shortest/);
   assert.ok(filter.endsWith('format=yuv420p[v]'));

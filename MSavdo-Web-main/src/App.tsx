@@ -20,6 +20,7 @@ import { videoFit } from './utils/videoFit';
 import { calculateDiscountedPriceTjs } from './utils/pricing';
 import { categoryLabel, clearRecentSearches, highlightParts, matchCategories, readRecentSearches, rememberSearch, searchAlternatives } from './utils/searchAssist';
 import { AmbientBackdrop, PlayPauseFlash, VideoProductCard, VideoScrubber } from './components/VideoFeedParts';
+import { ChatWidget } from './components/ChatWidget';
 import {
   Search,
   ShoppingBasket,
@@ -125,6 +126,12 @@ function findCategoryParent(categories: Category[], id: number): Category | null
   return null;
 }
 
+const FEED_SNAP_MS = 300;
+
+function feedTrackTransform(index: number, offsetPx: number): string {
+  return `translate3d(0, calc(${-index * 100}% + ${Math.round(offsetPx)}px), 0)`;
+}
+
 function VideoFeed({ products, initialProductId, onOpenProduct, onBack }: { products: Product[]; initialProductId?: number; onOpenProduct: (product: Product) => void; onBack: () => void }) {
   const [feedVideos, setFeedVideos] = useState<VideoFeedItem[] | null>(null);
   const [feedSeed] = useState(() => crypto.randomUUID());
@@ -146,8 +153,10 @@ function VideoFeed({ products, initialProductId, onOpenProduct, onBack }: { prod
   // Which playback candidate each video is on (direct link → original link → proxy).
   const [sourceAttempts, setSourceAttempts] = useState<Record<string, number>>({});
   const videoRefs = useRef<Array<HTMLVideoElement | null>>([]);
-  const touchStart = useRef<{ y: number; x: number; time: number } | null>(null);
+  const touchStart = useRef<{ y: number; x: number; time: number; axis: 'x' | 'y' | null } | null>(null);
   const swipeConsumed = useRef(false);
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const openingProductRef = useRef(0);
   const transitionLockUntil = useRef(0);
   const loadingMoreRef = useRef(false);
 
@@ -277,19 +286,42 @@ function VideoFeed({ products, initialProductId, onOpenProduct, onBack }: { prod
     setCurrentTime(time);
   };
 
+  const setTrackPosition = (index: number, offsetPx: number, animate: boolean) => {
+    const track = trackRef.current;
+    if (!track) return;
+    track.style.transition = animate ? `transform ${FEED_SNAP_MS}ms cubic-bezier(0.2, 0.8, 0.25, 1)` : 'none';
+    track.style.transform = feedTrackTransform(index, offsetPx);
+  };
+
   const move = useCallback((direction: 1 | -1) => {
     if (Date.now() < transitionLockUntil.current || videos.length < 2) return;
     const next = Math.max(0, Math.min(videos.length - 1, activeIndex + direction));
     if (next === activeIndex) return;
     if (direction > 0 && hasMoreVideos && next >= videos.length - 3) void loadVideos(nextVideoOffset);
-    transitionLockUntil.current = Date.now() + 240;
+    transitionLockUntil.current = Date.now() + 180;
     setTransitioning(true);
+    setTrackPosition(next, 0, true);
     setActiveIndex(next);
     setCurrentTime(0);
     setDuration(0);
     setPlaying(true);
-    window.setTimeout(() => setTransitioning(false), 500);
+    window.setTimeout(() => setTransitioning(false), FEED_SNAP_MS);
   }, [activeIndex, hasMoreVideos, loadVideos, nextVideoOffset, videos.length]);
+
+  // The product from the feed may not be in the loaded catalog page: then it is fetched by id.
+  const openFeedProduct = useCallback(async (feedProduct: VideoFeedProduct) => {
+    const known = products.find((item) => item.id === feedProduct.id);
+    if (known) { onOpenProduct(known); return; }
+    const request = ++openingProductRef.current;
+    try {
+      const response = await apiFetch(`/api/products/${feedProduct.id}`);
+      if (!response.ok) throw new Error(String(response.status));
+      const data = await response.json() as { product?: Product };
+      if (request === openingProductRef.current) onOpenProduct((data.product || feedProduct) as Product);
+    } catch {
+      if (request === openingProductRef.current) onOpenProduct(feedProduct as Product);
+    }
+  }, [onOpenProduct, products]);
 
   const handleWheel = (event: React.WheelEvent<HTMLDivElement>) => {
     if (Math.abs(event.deltaY) < 12) return;
@@ -297,29 +329,55 @@ function VideoFeed({ products, initialProductId, onOpenProduct, onBack }: { prod
     move(event.deltaY > 0 ? 1 : -1);
   };
 
+  // The feed follows the finger and snaps to the next video on release, like Reels.
   const handleTouchStart = (event: React.TouchEvent<HTMLDivElement>) => {
+    swipeConsumed.current = false;
     const target = event.target as HTMLElement;
-    if (target.closest('select, input, iframe, [data-scrubber]')) {
+    if (event.touches.length > 1 || target.closest('select, input, iframe, [data-scrubber]')) {
       touchStart.current = null;
       return;
     }
     const touch = event.touches[0];
     if (!touch) return;
-    touchStart.current = { y: touch.clientY, x: touch.clientX, time: Date.now() };
+    touchStart.current = { y: touch.clientY, x: touch.clientX, time: Date.now(), axis: null };
+  };
+  const handleTouchMove = (event: React.TouchEvent<HTMLDivElement>) => {
+    const start = touchStart.current;
+    const touch = event.touches[0];
+    if (!start || !touch) return;
+    const deltaY = touch.clientY - start.y;
+    const deltaX = touch.clientX - start.x;
+    if (!start.axis) {
+      if (Math.abs(deltaY) < 8 && Math.abs(deltaX) < 8) return;
+      start.axis = Math.abs(deltaY) > Math.abs(deltaX) ? 'y' : 'x';
+    }
+    if (start.axis !== 'y') return;
+    swipeConsumed.current = true;
+    // Past the first or the last video the feed stretches a little and springs back.
+    const atEdge = (deltaY > 0 && activeIndex === 0) || (deltaY < 0 && activeIndex === videos.length - 1);
+    setTrackPosition(activeIndex, atEdge ? deltaY * 0.28 : deltaY, false);
   };
   const handleTouchEnd = (event: React.TouchEvent<HTMLDivElement>) => {
     const start = touchStart.current;
     touchStart.current = null;
     const touch = event.changedTouches[0];
-    if (!start || !touch) return;
+    if (!start || !touch || start.axis !== 'y') return;
     const deltaY = start.y - touch.clientY;
-    const deltaX = Math.abs(start.x - touch.clientX);
     const elapsed = Math.max(1, Date.now() - start.time);
     const velocity = Math.abs(deltaY) / elapsed;
-    if (Math.abs(deltaY) >= 30 && Math.abs(deltaY) > deltaX * 1.15 && (Math.abs(deltaY) >= 42 || velocity >= 0.35)) {
-      swipeConsumed.current = true;
-      move(deltaY > 0 ? 1 : -1);
+    const height = sectionRef.current?.clientHeight || window.innerHeight;
+    const direction: 1 | -1 = deltaY > 0 ? 1 : -1;
+    const target = activeIndex + direction;
+    if (target >= 0 && target < videos.length && (Math.abs(deltaY) >= height * 0.18 || (Math.abs(deltaY) >= 24 && velocity >= 0.3))) {
+      transitionLockUntil.current = 0;
+      move(direction);
+    } else {
+      setTrackPosition(activeIndex, 0, true);
     }
+  };
+  const handleTouchCancel = () => {
+    touchStart.current = null;
+    setTrackPosition(activeIndex, 0, true);
   };
 
   if (videos.length === 0) return <section className="mx-auto max-w-2xl py-6"><button type="button" onClick={onBack} className="mb-4 text-sm font-semibold text-slate-600">← Каталог</button><p className="text-center text-sm text-slate-500">Видео пока нет.</p></section>;
@@ -329,9 +387,9 @@ function VideoFeed({ products, initialProductId, onOpenProduct, onBack }: { prod
   const visibleVideos = videos.slice(windowStart, windowEnd).map((item, offset) => ({ ...item, index: windowStart + offset }));
 
   return <section ref={sectionRef} className="relative h-[100dvh] min-h-0 w-full overflow-hidden bg-slate-950 sm:mx-auto sm:max-w-2xl sm:rounded-none">
-    <div className="h-full overflow-hidden overscroll-none touch-pan-y" tabIndex={0} onWheel={handleWheel} onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd}
+    <div className="h-full overflow-hidden overscroll-none touch-none select-none" tabIndex={0} onWheel={handleWheel} onTouchStart={handleTouchStart} onTouchMove={handleTouchMove} onTouchEnd={handleTouchEnd} onTouchCancel={handleTouchCancel}
       onKeyDown={(event) => { if (event.key === 'ArrowDown' || event.key === 'PageDown') { event.preventDefault(); move(1); } if (event.key === 'ArrowUp' || event.key === 'PageUp') { event.preventDefault(); move(-1); } }}>
-      <div className="relative h-full w-full">
+      <div ref={trackRef} className="relative h-full w-full will-change-transform" style={{ transform: feedTrackTransform(activeIndex, 0), transition: `transform ${FEED_SNAP_MS}ms cubic-bezier(0.2, 0.8, 0.25, 1)` }}>
         {visibleVideos.map(({ product, src, source, index }) => {
           const sourceKey = `${product.id}-${source || src}`;
           const candidates = videoSourceCandidates({ src, source }, proxiedVideoUrl);
@@ -343,7 +401,7 @@ function VideoFeed({ products, initialProductId, onOpenProduct, onBack }: { prod
           const isActive = index === activeIndex;
           const videoSize = videoSizes[sourceKey];
           const fit = videoFit(videoSize?.width || 0, videoSize?.height || 0, boxSize.width, boxSize.height);
-          return <article key={`${product.id}-${src}`} className={`absolute inset-0 flex h-full w-full items-center justify-center overflow-hidden bg-slate-950 transition-transform duration-500 ease-out ${transitioning ? '' : 'will-change-transform'}`} style={{ transform: `translateY(${(index - activeIndex) * 100}%)` }} onTouchStartCapture={() => { swipeConsumed.current = false; }} onClickCapture={(event) => { if (!swipeConsumed.current) return; swipeConsumed.current = false; event.preventDefault(); event.stopPropagation(); }} onClick={isActive && !youtubeId ? togglePlay : undefined}>
+          return <article key={`${product.id}-${src}`} className={`absolute inset-0 flex h-full w-full items-center justify-center overflow-hidden bg-slate-950 ${transitioning ? 'pointer-events-none' : ''}`} style={{ transform: `translate3d(0, ${index * 100}%, 0)` }} onClickCapture={(event) => { if (!swipeConsumed.current) return; swipeConsumed.current = false; event.preventDefault(); event.stopPropagation(); }} onClick={isActive && !youtubeId ? togglePlay : undefined}>
             {isActive && !youtubeId && !fit.fills && <AmbientBackdrop video={videoRefs.current[index] || null} poster={product.main_image || undefined} active={mediaState === 'ready'} />}
             {product.main_image && isActive && <img src={product.main_image} alt="" className={`absolute inset-0 h-full w-full object-contain transition-opacity duration-300 ${mediaState === 'ready' ? 'opacity-0' : 'opacity-80'}`} />}
             {youtubeId ? <iframe title={product.title} src={`https://www.youtube-nocookie.com/embed/${youtubeId}?autoplay=${isActive ? 1 : 0}&controls=1&playsinline=1&rel=0`} className="absolute inset-0 h-full w-full border-0" allow="autoplay; encrypted-media; picture-in-picture" allowFullScreen /> : <video ref={(element) => { videoRefs.current[index] = element; }} src={candidates[attempt]} poster={product.main_image || undefined} muted={muted} playsInline loop disablePictureInPicture preload={videoPreload(index, activeIndex)} onLoadStart={() => isActive && setMediaState('loading')} onLoadedMetadata={(event) => { const { videoWidth: width, videoHeight: height } = event.currentTarget; if (width && height) setVideoSizes((current) => current[sourceKey]?.width === width && current[sourceKey]?.height === height ? current : { ...current, [sourceKey]: { width, height } }); }} onLoadedData={(event) => { if (!isActive) return; setMediaState('ready'); setDuration(event.currentTarget.duration || 0); if (playing) void event.currentTarget.play().catch(() => { setPlaying(false); setMediaState('blocked'); }); }} onCanPlay={(event) => { if (!isActive) return; setMediaState('ready'); if (playing && event.currentTarget.paused) void event.currentTarget.play().catch(() => undefined); }} onPlaying={() => isActive && setMediaState('ready')} onWaiting={() => isActive && setMediaState('loading')} onError={() => { if (attempt < candidates.length - 1) { setSourceAttempts((current) => ({ ...current, [sourceKey]: attempt + 1 })); return; } if (isActive) setMediaState('error'); }} onTimeUpdate={(event) => { if (!isActive) return; setCurrentTime(event.currentTarget.currentTime); const length = event.currentTarget.duration; if (Number.isFinite(length) && length > 0) setDuration(length); }} onPlay={() => isActive && setPlaying(true)} onPause={() => isActive && setPlaying(false)} className="absolute inset-0 h-full w-full object-contain transition-transform duration-500 ease-out motion-reduce:transition-none" style={{ transform: `scale(${fit.scale})` }} />}
@@ -362,7 +420,7 @@ function VideoFeed({ products, initialProductId, onOpenProduct, onBack }: { prod
             </div>
             <div className="absolute inset-x-2.5 bottom-[max(0.6rem,env(safe-area-inset-bottom))] z-10 sm:inset-x-4">
               {!youtubeId && isActive && duration > 0 && <VideoScrubber currentTime={currentTime} duration={duration} onSeek={seekTo} />}
-              {isActive && <VideoProductCard key={`${product.id}-${index}`} title={product.title} priceLabel={priceLabel} inStock={inStock} images={galleryImages} galleryIndex={galleryIndex} onOpen={() => fullProduct && onOpenProduct(fullProduct)} />}
+              {isActive && <VideoProductCard key={`${product.id}-${index}`} title={product.title} priceLabel={priceLabel} inStock={inStock} images={galleryImages} galleryIndex={galleryIndex} onOpen={() => { void openFeedProduct(product); }} />}
             </div>
           </article>;
         })}
@@ -403,6 +461,9 @@ export default function App() {
   const videoHistoryEntry = useRef(false);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const [isChatOpen, setIsChatOpen] = useState(false);
+  const [chatUnread, setChatUnread] = useState(0);
+  const [chatProductId, setChatProductId] = useState<number | undefined>(undefined);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const closeSettings = useCallback(() => setIsSettingsOpen(false), []);
 
@@ -531,9 +592,11 @@ export default function App() {
     }
   };
 
-  const whatsappHelpUrl = `https://wa.me/${whatsappPhone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(
-    'Ассаламу Алайкум!'
-  )}`;
+  const openChat = () => {
+    setChatProductId(selectedProduct?.id);
+    setIsChatOpen(true);
+  };
+  const closeChat = useCallback(() => setIsChatOpen(false), []);
 
   const openVideoFeed = (productId?: number) => {
     const currentState = window.history.state && typeof window.history.state === 'object' ? { ...window.history.state } : {};
@@ -852,6 +915,19 @@ export default function App() {
     };
   }, []);
 
+  const openProductById = async (productId: number) => {
+    const known = products.find((item) => item.id === productId);
+    if (known) { handleOpenProduct(known); return; }
+    try {
+      const response = await apiFetch(`/api/products/${productId}`);
+      const data = response.ok ? await response.json() : null;
+      if (data?.product) handleOpenProduct(data.product as Product);
+      else addToast('error', 'Не удалось открыть товар', 'Возможно, товар уже снят с продажи.');
+    } catch {
+      addToast('error', 'Не удалось открыть товар', 'Проверьте интернет и попробуйте ещё раз.');
+    }
+  };
+
   useEffect(() => {
     const productId = Number(new URLSearchParams(window.location.search).get('product'));
     if (!Number.isSafeInteger(productId) || productId <= 0) return;
@@ -1117,16 +1193,14 @@ export default function App() {
           <X className="h-3.5 w-3.5" />
         </button>
         <p className="pr-5 text-xs font-semibold leading-relaxed">{t('whatsappHelpPrompt')}</p>
-        <a
-          href={whatsappHelpUrl}
-          target="_blank"
-          rel="noreferrer"
-          onClick={closeWhatsAppHelp}
+        <button
+          type="button"
+          onClick={() => { closeWhatsAppHelp(); openChat(); }}
           className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white transition hover:bg-emerald-700"
         >
           <MessageCircle className="h-3.5 w-3.5" />
           {t('whatsappHelpAction')}
-        </a>
+        </button>
         <span className="absolute -bottom-1.5 left-1/2 h-3 w-3 -translate-x-1/2 rotate-45 border-b border-r border-emerald-100 bg-white" />
       </div>
     ) : null;
@@ -1847,6 +1921,17 @@ export default function App() {
       {/* 3. МОДАЛЬНЫЕ ОКНА */}
       {/* ======================================================== */}
       
+      {currentView !== 'admin' && (
+        <ChatWidget
+          open={isChatOpen}
+          onClose={closeChat}
+          whatsappPhone={whatsappPhone}
+          productId={chatProductId}
+          onOpenProductId={(id) => { void openProductById(id); }}
+          onUnreadChange={setChatUnread}
+        />
+      )}
+
       {/* Карточка товара */}
       {selectedProduct && (
         <Suspense fallback={null}>
@@ -1909,15 +1994,17 @@ export default function App() {
               </span>
             )}
           </button>
-          <a
-            href={`https://wa.me/${whatsappPhone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent('Ассаламу Алайкум!')}`}
-            target="_blank"
-            rel="noreferrer"
-            aria-label={t('whatsapp')}
-            className="fixed bottom-6 left-6 z-40 hidden h-12 w-12 items-center justify-center rounded-full bg-emerald-600 text-white shadow-xl ring-1 ring-black/10 transition hover:scale-105 hover:bg-emerald-700 active:scale-95 md:flex"
+          <button
+            type="button"
+            onClick={() => (isChatOpen ? closeChat() : openChat())}
+            aria-label={t('chat')}
+            aria-expanded={isChatOpen}
+            className="fixed bottom-6 left-6 z-40 hidden h-14 items-center justify-center gap-2 rounded-full bg-zinc-950 pl-4 pr-5 text-sm font-extrabold text-[#f4c542] shadow-xl ring-2 ring-[#f4c542] transition hover:scale-105 active:scale-95 md:flex"
           >
-            <MessageCircle className="h-5 w-5" />
-          </a>
+            {isChatOpen ? <X className="h-5 w-5" /> : <MessageCircle className="h-5 w-5" />}
+            {t('chat')}
+            {chatUnread > 0 && !isChatOpen && <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white ring-2 ring-white">{chatUnread}</span>}
+          </button>
           {whatsAppHelpPopup && (
             <div className="fixed bottom-20 left-4 z-50 hidden md:block">
               {whatsAppHelpPopup}
@@ -1980,15 +2067,16 @@ export default function App() {
               {whatsAppHelpPopup}
             </div>
           )}
-          <a
-            href={`https://wa.me/${whatsappPhone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent('Ассаламу Алайкум!')}`}
-            target="_blank"
-            rel="noreferrer"
-            className="flex min-h-12 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 transition-colors active:bg-zinc-800 w-full text-emerald-400"
+          <button
+            type="button"
+            onClick={openChat}
+            aria-label={t('chat')}
+            className="relative flex min-h-12 min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 transition-colors active:bg-zinc-800 w-full text-emerald-400"
           >
             <MessageCircle className="h-5 w-5" aria-hidden="true" />
-            <span className="max-w-full truncate text-[11px] font-bold leading-tight">{t('whatsapp')}</span>
-          </a>
+            <span className="max-w-full truncate text-[11px] font-bold leading-tight">{t('chat')}</span>
+            {chatUnread > 0 && <span className="absolute right-[18%] top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[9px] font-bold text-white">{chatUnread}</span>}
+          </button>
         </div>
 
         <button
