@@ -1,0 +1,25 @@
+/*
+ * Мобильная админка: на узких экранах все кнопки, ссылки-кнопки, поля и списки внутри .admin-shell
+ * получают тач-цель не меньше 44px, а поля — шрифт 16px, чтобы iOS не увеличивал страницу при фокусе.
+ * Правила минимального размера лежат в слое base, поэтому явные Tailwind-классы (min-h-*, min-w-*) их переопределяют.
+ * Элементы с классом admin-tap-exempt (мелкие кнопки поверх миниатюр) исключены.
+ */
+@media (max-width: 767px) {
+  @layer base {
+    .admin-shell :is(button, select, [role='button'], a.admin-tap):not(.admin-tap-exempt) {
+      min-height: 44px;
+    }
+
+    .admin-shell button:not(.admin-tap-exempt) {
+      min-width: 44px;
+    }
+
+    .admin-shell input:not([type='checkbox'], [type='radio'], [type='range'], [type='color'], [type='file'], [type='hidden']) {
+      min-height: 44px;
+    }
+  }
+
+  .admin-shell :is(input, select, textarea) {
+    font-size: 16px;
+  }
+}

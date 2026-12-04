@@ -42,7 +42,10 @@ import {
   Percent,
   Star,
   Instagram,
+  MoreHorizontal,
+  ChevronRight,
 } from 'lucide-react';
+import './adminMobile.css';
 import { ImportProductModal } from './ImportProductModal';
 import { ExportCodeModal } from './ExportCodeModal';
 import { PromotionsAdmin } from './PromotionsAdmin';
@@ -102,6 +105,11 @@ declare global {
         open: (callback?: (result: TelegramLoginResult) => void) => void;
       };
     };
+    /** Мост приложения M.Savdo Admin (Android): есть только внутри приложения. */
+    MSavdoApp?: {
+      openMarket: () => void;
+      isApp: () => boolean;
+    };
   }
 }
 
@@ -109,6 +117,23 @@ interface AdminPanelProps {
   onBack: () => void;
   onRefreshCatalog: () => void;
 }
+
+// Следующий шаг заказа для кнопки «в один тап» на карточке.
+const ORDER_NEXT_STATUS: Record<string, { status: string; action: string } | undefined> = {
+  new: { status: 'processing', action: 'Взять в работу' },
+  processing: { status: 'ordered_china', action: 'Заказан в Китае' },
+  ordered_china: { status: 'in_transit', action: 'Отправлен в Душанбе' },
+  in_transit: { status: 'delivered', action: 'Выдан покупателю' },
+};
+
+const ORDER_STATUS_LABELS: Record<string, string> = {
+  new: 'Новый',
+  processing: 'В обработке',
+  ordered_china: 'Заказан в Китае',
+  in_transit: 'В пути',
+  delivered: 'Выдан / Доставлен',
+  cancelled: 'Отменён',
+};
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({
   onBack,
@@ -355,6 +380,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   });
   const [settingsSaved, setSettingsSaved] = useState(false);
   const [contentGroupsOpen, setContentGroupsOpen] = useState<Record<string, boolean>>({ Продажи: true, 'Аналитика и обратная связь': false, Инструменты: false });
+  // Мобильная навигация: лист «Ещё» с остальными разделами и быстрый редактор цены.
+  const [isMoreMenuOpen, setIsMoreMenuOpen] = useState(false);
+  const [quickPrice, setQuickPrice] = useState<null | {
+    product: any;
+    variants: any[];
+    drafts: Record<number, string>;
+    all: string;
+    loading: boolean;
+    saving: boolean;
+    error: string;
+  }>(null);
   const [siteContent, setSiteContent] = useState<any>({ faq: [], rules: { title: '', version: '', updatedAt: '', changeNote: '', body: '' }, social: { telegram: '', instagram: '', youtube: '' } });
   const [siteContentHistory, setSiteContentHistory] = useState<any[]>([]);
   const [contentSaving, setContentSaving] = useState(false);
@@ -648,6 +684,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  // Приложение M.Savdo Admin сообщает, что из мини-браузера 1688 добавлен черновик.
+  const loadAdminDataRef = useRef(loadAdminData);
+  loadAdminDataRef.current = loadAdminData;
+  useEffect(() => {
+    let timer: number | undefined;
+    const onImported = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => void loadAdminDataRef.current(), 600);
+    };
+    window.addEventListener('msavdo:product-imported', onImported);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('msavdo:product-imported', onImported);
+    };
+  }, []);
+
   const loadOrders = async () => {
     setIsLoadingOrders(true);
     try {
@@ -749,7 +801,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setOrders((prev) =>
         prev.map((o) => (o.id === orderId ? { ...o, status: newStatus as any } : o))
       );
-      showNotice(`Статус заказа обновлен на "${newStatus}"`);
+      showNotice(`Статус заказа: ${ORDER_STATUS_LABELS[newStatus] || newStatus}`);
     } catch (error) {
       showNotice(error instanceof Error ? error.message : 'Ошибка обновления статуса');
     }
@@ -2099,8 +2151,89 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  // Быстрая правка цены с телефона: загружаем варианты товара и меняем только розничную цену.
+  const openQuickPrice = async (p: any) => {
+    setQuickPrice({ product: p, variants: [], drafts: {}, all: '', loading: true, saving: false, error: '' });
+    try {
+      const response = await adminFetch(`/api/admin/products/${p.id}`, { cache: 'no-store' });
+      if (response.status === 401) {
+        handleLogout();
+        throw new Error('Сессия администратора истекла. Войдите снова.');
+      }
+      const details = await response.json().catch(() => null);
+      if (!response.ok || !details) throw new Error(details?.error || `Не удалось загрузить варианты (HTTP ${response.status})`);
+      const variants: any[] = Array.isArray(details.variants) ? details.variants : [];
+      setQuickPrice((current) => current && current.product.id === p.id ? {
+        ...current,
+        variants,
+        drafts: Object.fromEntries(variants.map((variant) => [variant.id, String(Number(variant.price_tjs) || '')])),
+        loading: false,
+      } : current);
+    } catch (error) {
+      setQuickPrice((current) => current && current.product.id === p.id ? {
+        ...current,
+        loading: false,
+        error: error instanceof Error ? error.message : 'Не удалось загрузить варианты',
+      } : current);
+    }
+  };
+
+  const saveQuickPrice = async () => {
+    if (!quickPrice || quickPrice.saving) return;
+    const changed = quickPrice.variants.filter((variant) => {
+      const draft = quickPrice.drafts[variant.id] ?? '';
+      return draft !== '' && Number(draft) !== Number(variant.price_tjs);
+    });
+    const invalid = changed.find((variant) => !/^\d+$/.test(quickPrice.drafts[variant.id] ?? ''));
+    if (invalid) {
+      setQuickPrice({ ...quickPrice, error: 'Цена должна быть целым числом без копеек.' });
+      return;
+    }
+    if (changed.length === 0) {
+      setQuickPrice(null);
+      return;
+    }
+    setQuickPrice({ ...quickPrice, saving: true, error: '' });
+    try {
+      for (const variant of changed) {
+        const response = await adminFetch(`/api/admin/variants/${variant.id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            color: variant.color,
+            size: variant.size,
+            price_cny: variant.price_cny,
+            price_tjs: Number(quickPrice.drafts[variant.id]),
+            weight_kg: variant.weight_kg,
+            volume_m3: variant.volume_m3,
+            stock: variant.stock,
+            image_url: variant.image_url || '',
+          }),
+        });
+        if (!response.ok) {
+          const data = await response.json().catch(() => null) as { error?: string } | null;
+          throw new Error(data?.error || `Не удалось сохранить цену (HTTP ${response.status})`);
+        }
+      }
+      const prices = quickPrice.variants
+        .map((variant) => Number(quickPrice.drafts[variant.id] ?? variant.price_tjs) || 0)
+        .filter((price) => price > 0);
+      const productId = quickPrice.product.id;
+      setAdminProducts((prev) => prev.map((item) => item.id === productId ? {
+        ...item,
+        min_price_tjs: prices.length ? Math.min(...prices) : 0,
+        max_price_tjs: prices.length ? Math.max(...prices) : 0,
+      } : item));
+      onRefreshCatalog();
+      showNotice(`Цена ${quickPrice.product.base_sku} сохранена`);
+      setQuickPrice(null);
+    } catch (error) {
+      setQuickPrice((current) => current && { ...current, saving: false, error: error instanceof Error ? error.message : 'Не удалось сохранить цену' });
+    }
+  };
+
   // Копирование артикула SKU
-  const handleCopySku = (sku: string, e: React.MouseEvent) => {
+  const handleCopySku =(sku: string, e: React.MouseEvent) => {
     e.stopPropagation();
     navigator.clipboard.writeText(sku).then(() => {
       showNotice(`Артикул ${sku} скопирован в буфер!`);
@@ -2224,106 +2357,121 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // ==========================================
   // ЭКРАН АДМИНИСТРАТОРА
   // ==========================================
+  type AdminTabId = typeof activeTab;
+  const openOrdersTab = () => { setActiveTab('orders'); loadOrders(); };
+  const adminNavGroups: Array<{ title: string; tabs: Array<{ id: AdminTabId; label: string; icon: React.ReactNode; action: () => void; badge?: number }> }> = [
+    {
+      title: 'Продажи',
+      tabs: [
+        { id: 'products', label: `${t('adminCatalog')} (${adminProducts.length})`, icon: <Layers className="h-4 w-4 text-emerald-400" />, action: () => setActiveTab('products') },
+        { id: 'orders', label: t('adminOrders'), icon: <Package className="h-4 w-4 text-amber-400" />, action: openOrdersTab, badge: orders.length || undefined },
+        { id: 'discounts', label: 'Скидки', icon: <Percent className="h-4 w-4 text-amber-500" />, action: () => setActiveTab('discounts') },
+        { id: 'promotions', label: 'Акции', icon: <Sparkles className="h-4 w-4 text-purple-400" />, action: () => setActiveTab('promotions') },
+        { id: 'instagram_reels', label: 'Reels и TikTok', icon: <Instagram className="h-4 w-4 text-pink-500" />, action: () => setActiveTab('instagram_reels') },
+      ],
+    },
+    {
+      title: 'Аналитика и обратная связь',
+      tabs: [
+        { id: 'visitors', label: 'Посещения', icon: <Eye className="h-4 w-4 text-sky-500" />, action: () => { setActiveTab('visitors'); void loadVisitAnalytics(); } },
+        { id: 'searches', label: 'Поиски', icon: <Search className="h-4 w-4 text-amber-500" />, action: () => { setActiveTab('searches'); void loadSearchAnalytics(); } },
+        { id: 'feedback', label: 'Предложения', icon: <MessageSquare className="h-4 w-4 text-emerald-500" />, action: () => { setActiveTab('feedback'); void loadFeedback(); } },
+        { id: 'reviews', label: 'Отзывы', icon: <Star className="h-4 w-4 text-amber-500" />, action: () => setActiveTab('reviews') },
+      ],
+    },
+    {
+      title: 'Инструменты',
+      tabs: [
+        { id: 'gemini_ai', label: t('adminAi'), icon: <Sparkles className="h-4 w-4 text-purple-400" />, action: () => setActiveTab('gemini_ai') },
+        { id: 'settings', label: t('adminSettings'), icon: <Settings className="h-4 w-4 text-blue-400" />, action: () => setActiveTab('settings') },
+        { id: 'content', label: 'Контент сайта', icon: <FileCode className="h-4 w-4 text-emerald-500" />, action: () => setActiveTab('content') },
+      ],
+    },
+  ];
+  const activeTabLabel = adminNavGroups.flatMap((group) => group.tabs).find((tab) => tab.id === activeTab)?.label || '';
+  const newOrdersCount = orders.filter((order) => order.status === 'new').length;
+  const isMoreTabActive = activeTab !== 'products' && activeTab !== 'orders';
+
   return (
-    <div className="max-w-7xl mx-auto py-2 space-y-3">
-      
+    <div className="admin-shell mx-auto w-full min-w-0 max-w-7xl space-y-3 py-2">
+
       {/* Toast Notification */}
       {feedbackNotice && (
-        <div className="fixed top-5 right-5 z-50 bg-black text-amber-400 border border-amber-400/40 rounded-2xl px-4 py-3 text-xs font-bold shadow-2xl flex items-center gap-2 animate-bounce">
-          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-          <span>{feedbackNotice}</span>
+        <div role="status" className="fixed inset-x-3 top-3 z-[90] flex items-center gap-2 rounded-2xl border border-amber-400/40 bg-black px-4 py-3 text-xs font-bold text-amber-400 shadow-2xl sm:inset-x-auto sm:right-5 sm:top-5 sm:animate-bounce">
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+          <span className="min-w-0 break-words">{feedbackNotice}</span>
         </div>
       )}
 
       {/* Верхняя шапка */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-200">
-        <div className="flex items-center gap-3">
+      <div className="flex items-center justify-between gap-2 border-b border-slate-200 pb-2">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           <button
+            type="button"
             onClick={onBack}
-            className="p-1.5 text-slate-500 hover:text-slate-900 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-900 sm:h-9 sm:w-9 sm:rounded-lg"
             title={t('adminBack')}
+            aria-label={t('adminBack')}
           >
-            <ArrowLeft className="w-4 h-4" />
+            <ArrowLeft className="h-5 w-5 sm:h-4 sm:w-4" />
           </button>
-          
-          <img 
-            src="/assets/aistudio/photo_2026-06-11_22-16-50_6464a600.jpg" 
-            alt="M.Savdo" 
-            className="w-10 h-10 rounded-xl object-cover border-2 border-amber-400 shadow-xs"
+
+          <img
+            src="/assets/aistudio/photo_2026-06-11_22-16-50_6464a600.jpg"
+            alt="M.Savdo"
+            className="h-10 w-10 shrink-0 rounded-xl border-2 border-amber-400 object-cover shadow-xs"
           />
-          <div>
-            <h1 className="text-base font-extrabold text-slate-900 font-heading">MSAVDO</h1>
+          <div className="min-w-0">
+            <h1 className="font-heading text-base font-extrabold text-slate-900">MSAVDO</h1>
+            <p className="truncate text-[11px] font-semibold text-slate-500 md:hidden">{activeTabLabel}</p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           <button
+            type="button"
             onClick={() => setIsExportModalOpen(true)}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-black hover:bg-zinc-800 text-amber-400 font-bold text-[11px] rounded-lg transition-colors border border-amber-400/40"
+            className="hidden items-center gap-1 rounded-lg border border-amber-400/40 bg-black px-2.5 py-1.5 text-[11px] font-bold text-amber-400 transition-colors hover:bg-zinc-800 md:inline-flex"
             title="Получить готовые файлы Chrome-расширения"
           >
-            <FileCode className="w-3.5 h-3.5" />
+            <FileCode className="h-3.5 w-3.5" />
             <span>{t('chromeExtension')}</span>
           </button>
 
           <button
+            type="button"
             onClick={() => setIsImportModalOpen(true)}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-amber-400 hover:bg-amber-300 text-black font-black text-[11px] rounded-lg transition-all"
+            className="hidden items-center gap-1 rounded-lg bg-amber-400 px-2.5 py-1.5 text-[11px] font-black text-black transition-all hover:bg-amber-300 md:inline-flex"
             title="Вставить исходный HTML-код страницы или window.context для строгого ИИ-анализа"
           >
-            <Code2 className="w-4 h-4" />
+            <Code2 className="h-4 w-4" />
             <span>⚡ {t('pastePageCode')}</span>
           </button>
 
           <button
+            type="button"
             onClick={loadAdminData}
-            className="p-1.5 text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
+            className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-50 md:h-9 md:w-9 md:rounded-lg"
             title="Обновить данные"
+            aria-label="Обновить данные"
           >
-            <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-5 w-5 md:h-4 md:w-4 ${isLoading ? 'animate-spin' : ''}`} />
           </button>
 
           <button
+            type="button"
             onClick={handleLogout}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-red-50 hover:bg-red-100 text-red-700 font-semibold text-[11px] rounded-lg transition-colors"
+            className="hidden items-center gap-1 rounded-lg bg-red-50 px-2.5 py-1.5 text-[11px] font-semibold text-red-700 transition-colors hover:bg-red-100 md:inline-flex"
           >
-            <LogOut className="w-3.5 h-3.5" />
+            <LogOut className="h-3.5 w-3.5" />
             <span>{t('logout')}</span>
           </button>
         </div>
       </div>
 
-      {/* Вкладки админки */}
-      <nav className="grid gap-3 border-b border-slate-200 pb-3 text-[11px] font-bold sm:grid-cols-2 xl:grid-cols-3" aria-label="Разделы панели администратора">
-        {[
-          {
-            title: 'Продажи',
-            tabs: [
-              { id: 'products' as const, label: `${t('adminCatalog')} (${adminProducts.length})`, icon: <Layers className="h-4 w-4 text-emerald-400" />, action: () => setActiveTab('products') },
-              { id: 'orders' as const, label: t('adminOrders'), icon: <Package className="h-4 w-4 text-amber-400" />, action: () => { setActiveTab('orders'); loadOrders(); }, badge: orders.length || undefined },
-              { id: 'discounts' as const, label: 'Скидки', icon: <Percent className="h-4 w-4 text-amber-500" />, action: () => setActiveTab('discounts') },
-              { id: 'promotions' as const, label: 'Акции', icon: <Sparkles className="h-4 w-4 text-purple-400" />, action: () => setActiveTab('promotions') },
-              { id: 'instagram_reels' as const, label: 'Reels и TikTok', icon: <Instagram className="h-4 w-4 text-pink-500" />, action: () => setActiveTab('instagram_reels') },
-            ],
-          },
-          {
-            title: 'Аналитика и обратная связь',
-            tabs: [
-              { id: 'visitors' as const, label: 'Посещения', icon: <Eye className="h-4 w-4 text-sky-500" />, action: () => { setActiveTab('visitors'); void loadVisitAnalytics(); } },
-              { id: 'searches' as const, label: 'Поиски', icon: <Search className="h-4 w-4 text-amber-500" />, action: () => { setActiveTab('searches'); void loadSearchAnalytics(); } },
-              { id: 'feedback' as const, label: 'Предложения', icon: <MessageSquare className="h-4 w-4 text-emerald-500" />, action: () => { setActiveTab('feedback'); void loadFeedback(); } },
-              { id: 'reviews' as const, label: 'Отзывы', icon: <Star className="h-4 w-4 text-amber-500" />, action: () => setActiveTab('reviews') },
-            ],
-          },
-          {
-            title: 'Инструменты',
-            tabs: [
-              { id: 'gemini_ai' as const, label: t('adminAi'), icon: <Sparkles className="h-4 w-4 text-purple-400" />, action: () => setActiveTab('gemini_ai') },
-              { id: 'settings' as const, label: t('adminSettings'), icon: <Settings className="h-4 w-4 text-blue-400" />, action: () => setActiveTab('settings') },
-              { id: 'content' as const, label: 'Контент сайта', icon: <FileCode className="h-4 w-4 text-emerald-500" />, action: () => setActiveTab('content') },
-            ],
-          },
-        ].map((group) => (
+      {/* Вкладки админки (планшет и компьютер; на телефоне — нижняя панель) */}
+      <nav className="hidden gap-3 border-b border-slate-200 pb-3 text-[11px] font-bold md:grid md:grid-cols-2 xl:grid-cols-3" aria-label="Разделы панели администратора">
+        {adminNavGroups.map((group) => (
           <section key={group.title} className="min-w-0 border-b border-slate-200 py-2">
             <button type="button" aria-expanded={contentGroupsOpen[group.title] || group.title === 'Продажи'} onClick={() => setContentGroupsOpen((current) => ({ ...current, [group.title]: !current[group.title] }))}
               className="flex w-full items-center justify-between px-1 text-left text-[10px] font-extrabold uppercase text-slate-500">
@@ -2341,13 +2489,99 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   }`}
                 >
                   {tab.icon}<span className="truncate">{tab.label}</span>
-                  {'badge' in tab && tab.badge && <span className="ml-auto rounded-full bg-amber-400 px-1.5 py-0.5 text-[9px] font-black text-black">{tab.badge}</span>}
+                  {tab.badge && <span className="ml-auto rounded-full bg-amber-400 px-1.5 py-0.5 text-[9px] font-black text-black">{tab.badge}</span>}
                 </button>
               ))}
             </div>}
           </section>
         ))}
       </nav>
+
+      {/* Нижняя панель разделов на телефоне: под большим пальцем */}
+      <nav
+        aria-label="Разделы панели администратора"
+        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] shadow-[0_-8px_24px_rgba(15,23,42,0.08)] backdrop-blur md:hidden"
+      >
+        {[
+          { key: 'products', label: 'Товары', icon: <Layers className="h-5 w-5" />, active: activeTab === 'products', onClick: () => { setIsMoreMenuOpen(false); setActiveTab('products'); } },
+          { key: 'orders', label: 'Заказы', icon: <Package className="h-5 w-5" />, active: activeTab === 'orders', onClick: () => { setIsMoreMenuOpen(false); openOrdersTab(); }, badge: newOrdersCount },
+          { key: 'import', label: 'Импорт', icon: <Code2 className="h-5 w-5" />, active: false, onClick: () => { setIsMoreMenuOpen(false); setIsImportModalOpen(true); }, accent: true },
+          { key: 'more', label: 'Ещё', icon: <MoreHorizontal className="h-5 w-5" />, active: isMoreTabActive || isMoreMenuOpen, onClick: () => setIsMoreMenuOpen((open) => !open) },
+        ].map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            onClick={item.onClick}
+            aria-current={item.active && item.key !== 'more' ? 'page' : undefined}
+            aria-expanded={item.key === 'more' ? isMoreMenuOpen : undefined}
+            className={`relative flex min-h-[60px] flex-col items-center justify-center gap-0.5 text-[11px] font-bold transition-colors ${
+              item.accent ? 'text-black' : item.active ? 'text-slate-950' : 'text-slate-500'
+            }`}
+          >
+            <span className={`flex h-8 w-12 items-center justify-center rounded-full ${
+              item.accent ? 'bg-amber-400 shadow-sm' : item.active ? 'bg-slate-900 text-amber-400' : ''
+            }`}>
+              {item.icon}
+            </span>
+            <span>{item.label}</span>
+            {Boolean(item.badge) && (
+              <span className="absolute right-[calc(50%-1.75rem)] top-1 min-w-5 rounded-full bg-red-600 px-1 text-center text-[10px] font-black leading-5 text-white">{item.badge}</span>
+            )}
+          </button>
+        ))}
+      </nav>
+
+      {/* Лист «Ещё»: остальные разделы, расширение и выход */}
+      {isMoreMenuOpen && (
+        <div className="fixed inset-0 z-[35] md:hidden" role="presentation" onClick={() => setIsMoreMenuOpen(false)}>
+          <div className="absolute inset-0 bg-slate-950/40" />
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-label="Все разделы админки"
+            onClick={(event) => event.stopPropagation()}
+            className="absolute inset-x-0 bottom-0 max-h-[80dvh] overflow-y-auto rounded-t-3xl bg-white px-4 pt-3 pb-[calc(76px+env(safe-area-inset-bottom))] shadow-2xl"
+          >
+            <div className="mx-auto mb-3 h-1.5 w-10 rounded-full bg-slate-200" aria-hidden="true" />
+            {adminNavGroups.map((group) => (
+              <div key={group.title} className="mb-3">
+                <h2 className="mb-1.5 px-1 text-[11px] font-extrabold uppercase text-slate-400">{group.title}</h2>
+                <div className="grid grid-cols-2 gap-2">
+                  {group.tabs.filter((tab) => tab.id !== 'products' && tab.id !== 'orders').map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => { tab.action(); setIsMoreMenuOpen(false); window.scrollTo({ top: 0 }); }}
+                      aria-current={activeTab === tab.id ? 'page' : undefined}
+                      className={`flex min-h-12 min-w-0 items-center gap-2 rounded-2xl border px-3 text-left text-sm font-bold ${
+                        activeTab === tab.id ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-slate-50 text-slate-700'
+                      }`}
+                    >
+                      {tab.icon}<span className="truncate">{tab.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
+            <div className="grid grid-cols-2 gap-2 border-t border-slate-100 pt-3">
+              <button
+                type="button"
+                onClick={() => { setIsMoreMenuOpen(false); setIsExportModalOpen(true); }}
+                className="flex min-h-12 items-center gap-2 rounded-2xl border border-amber-400/40 bg-black px-3 text-sm font-bold text-amber-400"
+              >
+                <FileCode className="h-4 w-4" /><span className="truncate">{t('chromeExtension')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setIsMoreMenuOpen(false); handleLogout(); }}
+                className="flex min-h-12 items-center gap-2 rounded-2xl bg-red-50 px-3 text-sm font-bold text-red-700"
+              >
+                <LogOut className="h-4 w-4" /><span>{t('logout')}</span>
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
 
       {/* ========================================== */}
       {/* ВКЛАДКА 1: НАВИГАТОР ТОВАРОВ И КАТАЛОГА */}
@@ -2417,47 +2651,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               {adminProductsError} Показанный список может быть устаревшим. Нажмите «Обновить данные».
             </div>
           )}
-          {deletedProducts.length > 0 || !deletedProductsLoaded ? (
-            <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-              <button type="button" aria-expanded={deletedProductsOpen} onClick={() => {
-                const open = !deletedProductsOpen;
-                setDeletedProductsOpen(open);
-                if (open && !deletedProductsLoaded && !deletedProductsLoading) void loadDeletedProducts();
-              }} className="flex w-full items-center justify-between gap-3 text-left">
-                <span className="text-sm font-bold text-slate-900">Недавно удалённые товары{deletedProducts.length ? ` (${deletedProducts.length})` : ''}</span>
-                {deletedProductsOpen ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
-              </button>
-              {deletedProductsOpen && <>
-                <p className="mt-1 text-xs text-slate-500">Последние 10 удалений. Товар восстанавливается как черновик вместе с вариантами и ценами.</p>
-                {deletedProductsLoading && <p className="mt-3 text-xs text-slate-500">Загрузка удалённых товаров…</p>}
-                {deletedProductsError && <p role="alert" className="mt-3 text-xs text-red-600">Не удалось загрузить удалённые товары: {deletedProductsError}</p>}
-                {deletedProductsLoaded && deletedProducts.length === 0 && <p className="mt-3 text-xs text-slate-500">Удалённых товаров нет.</p>}
-                {deletedProducts.length > 0 && <ul className="mt-3 divide-y divide-slate-100">
-                  {deletedProducts.map((product) => (
-                    <li key={product.id} className="flex items-center justify-between gap-3 py-2">
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-slate-900">{product.title}</div>
-                        <div className="text-[10px] text-slate-500">{product.base_sku} · {product.deleted_at} UTC</div>
-                      </div>
-                      <button type="button" disabled={restoringProductId !== null}
-                        onClick={() => void handleRestoreProduct(product.id)}
-                        className="shrink-0 rounded-lg border border-emerald-300 px-3 py-2 text-xs font-bold text-emerald-700 disabled:opacity-50">
-                        {restoringProductId === product.id ? 'Восстановление…' : 'Восстановить'}
-                      </button>
-                    </li>
-                  ))}
-                </ul>}
-              </>}
-            </section>
-          ) : null}
           
           {/* Сводные KPI метрики каталога */}
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-            <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-xs">
+          <div className="-mx-1 flex snap-x gap-2 overflow-x-auto px-1 pb-1 sm:mx-0 sm:grid sm:grid-cols-5 sm:gap-3 sm:overflow-visible sm:p-0">
+            <div className="min-w-[8.5rem] shrink-0 snap-start bg-white p-3 sm:min-w-0 sm:p-3.5 rounded-2xl border border-slate-200 shadow-xs">
               <span className="text-[11px] text-slate-500 font-medium block">Всего товаров:</span>
               <span className="text-xl font-extrabold text-slate-900 font-mono mt-0.5 block">{adminProductsTotal}</span>
             </div>
-            <div className="bg-white p-3.5 rounded-2xl border border-emerald-200 bg-emerald-50/30 shadow-xs">
+            <div className="min-w-[8.5rem] shrink-0 snap-start bg-white p-3 sm:min-w-0 sm:p-3.5 rounded-2xl border border-emerald-200 bg-emerald-50/30 shadow-xs">
               <span className="text-[11px] text-emerald-700 font-medium block flex items-center gap-1">
                 <Truck className="w-3 h-3" />
                 <span>В наличии (Душанбе):</span>
@@ -2466,7 +2667,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 {adminStockCount}
               </span>
             </div>
-            <div className="bg-white p-3.5 rounded-2xl border border-amber-200 bg-amber-50/30 shadow-xs">
+            <div className="min-w-[8.5rem] shrink-0 snap-start bg-white p-3 sm:min-w-0 sm:p-3.5 rounded-2xl border border-amber-200 bg-amber-50/30 shadow-xs">
               <span className="text-[11px] text-amber-700 font-medium block flex items-center gap-1">
                 <Clock className="w-3 h-3" />
                 <span>Доставка 12–35 дней:</span>
@@ -2475,13 +2676,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 {adminProductsTotal - adminStockCount}
               </span>
             </div>
-            <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-xs">
+            <div className="min-w-[8.5rem] shrink-0 snap-start bg-white p-3 sm:min-w-0 sm:p-3.5 rounded-2xl border border-slate-200 shadow-xs">
               <span className="text-[11px] text-slate-500 font-medium block">Черновики (скрытые):</span>
               <span className="text-xl font-extrabold text-slate-600 font-mono mt-0.5 block">
                 {adminDraftCount}
               </span>
             </div>
-            <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-xs col-span-2 sm:col-span-1">
+            <div className="min-w-[8.5rem] shrink-0 snap-start bg-white p-3 sm:min-w-0 sm:p-3.5 rounded-2xl border border-slate-200 shadow-xs">
               <span className="text-[11px] text-slate-500 font-medium block">Всего SKU опций:</span>
               <span className="text-xl font-extrabold text-purple-700 font-mono mt-0.5 block">
                 {adminVariantCount}
@@ -2489,51 +2690,59 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
           </div>
 
-          {/* ИНТЕРАКТИВНЫЙ НАВИГАТОР: ПОИСК, КАТАЛОГ И ФИЛЬТРЫ */}
-          <div className="bg-white border border-slate-200 rounded-3xl p-4 sm:p-5 shadow-xs space-y-4">
-            
-            {/* Строка поиска и действия */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="relative flex-1 max-w-xl">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+          {/* Поиск: на телефоне прилипает к верху экрана, рядом — создание товара и переключатель вида */}
+          <div className="sticky top-0 z-20 -mx-1.5 border-b border-slate-200 bg-white/95 px-1.5 py-2 backdrop-blur md:static md:mx-0 md:rounded-3xl md:border md:p-4 md:shadow-xs">
+            <div className="flex items-center gap-2">
+              <div className="relative min-w-0 flex-1 md:max-w-xl">
+                <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <input
-                  type="text"
+                  type="search"
+                  inputMode="search"
+                  enterKeyHint="search"
+                  autoComplete="off"
                   value={navSearch}
                   onChange={(e) => setNavSearch(e.target.value)}
-                  placeholder="Быстрый поиск по названию, артикулу MS-..., цвету, характеристикам..."
-                  className="w-full pl-10 pr-9 py-2.5 bg-slate-50 border border-slate-200 rounded-2xl text-xs font-semibold focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-400 transition-all"
+                  aria-label="Поиск товаров"
+                  placeholder="Название, артикул MS-…, цвет"
+                  className="w-full rounded-2xl border border-slate-200 bg-slate-50 py-2.5 pl-10 pr-11 text-xs font-semibold transition-all focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-400 [&::-webkit-search-cancel-button]:hidden"
                 />
                 {navSearch && (
                   <button
+                    type="button"
                     onClick={() => setNavSearch('')}
-                    className="absolute right-3 top-3 text-slate-400 hover:text-slate-600"
+                    aria-label="Очистить поиск"
+                    className="absolute right-0 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center text-slate-400 hover:text-slate-600 md:h-9 md:w-9"
                   >
-                    <X className="w-4 h-4" />
+                    <X className="h-4 w-4" />
                   </button>
                 )}
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex shrink-0 items-center gap-2">
                 <button
+                  type="button"
                   onClick={() => setIsImportModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 bg-amber-400 hover:bg-amber-300 text-black rounded-xl font-black text-xs transition-colors shadow-xs"
+                  className="hidden items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 py-2.5 text-xs font-black text-black shadow-xs transition-colors hover:bg-amber-300 md:inline-flex"
                   title="Вставить HTML-код страницы или window.context"
                 >
-                  <Code2 className="w-3.5 h-3.5" />
+                  <Code2 className="h-3.5 w-3.5" />
                   <span>Вставить код страницы</span>
                 </button>
 
                 <button
+                  type="button"
                   onClick={handleOpenCreateModal}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs transition-colors shadow-xs"
+                  aria-label="Создать товар вручную"
+                  className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white shadow-xs transition-colors hover:bg-emerald-700 md:h-auto md:px-3.5 md:py-2.5"
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>+ Создать вручную</span>
+                  <Plus className="h-4 w-4 md:h-3.5 md:w-3.5" />
+                  <span className="hidden md:inline">+ Создать вручную</span>
                 </button>
 
-                {/* Переключатель вида */}
-                <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200">
+                {/* Переключатель вида — только на широком экране, на телефоне всегда карточки */}
+                <div className="hidden rounded-xl border border-slate-200 bg-slate-100 p-1 md:flex">
                   <button
+                    type="button"
                     onClick={() => setNavViewMode('table')}
                     className={`p-1.5 rounded-lg transition-colors ${
                       navViewMode === 'table' ? 'bg-white text-black shadow-xs font-bold' : 'text-slate-500 hover:text-slate-800'
@@ -2543,6 +2752,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <List className="w-4 h-4" />
                   </button>
                   <button
+                    type="button"
                     onClick={() => setNavViewMode('cards')}
                     className={`p-1.5 rounded-lg transition-colors ${
                       navViewMode === 'cards' ? 'bg-white text-black shadow-xs font-bold' : 'text-slate-500 hover:text-slate-800'
@@ -2554,10 +2764,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
               </div>
             </div>
+          </div>
 
+          {/* ИНТЕРАКТИВНЫЙ НАВИГАТОР: КАТАЛОГ И ФИЛЬТРЫ */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-2.5 sm:rounded-3xl sm:p-5 shadow-xs space-y-2.5 sm:space-y-4">
+            
             {/* Каталог категорий (Навигатор) */}
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none text-xs">
-              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mr-1 shrink-0">
+            <div className="-mx-1 flex items-center gap-1.5 overflow-x-auto px-1 pb-1 scrollbar-none text-xs">
+              <span className="hidden text-[11px] font-bold text-slate-400 uppercase tracking-wider mr-1 shrink-0 md:inline">
                 Каталог:
               </span>
               <button
@@ -2590,10 +2804,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
 
             {/* Фильтры и сортировка */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 text-xs">
-              <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-col gap-2 border-t border-slate-100 pt-2 text-xs md:flex-row md:flex-wrap md:items-center md:justify-between md:gap-3">
+              <div className="-mx-1 flex items-center gap-2 overflow-x-auto px-1 pb-1 scrollbar-none md:mx-0 md:flex-wrap md:overflow-visible md:p-0">
                 {/* Фильтр доставки */}
-                <div className="flex items-center gap-1 bg-slate-50 p-1 rounded-xl border border-slate-200">
+                <div className="flex shrink-0 items-center gap-1 bg-slate-50 p-1 rounded-xl border border-slate-200">
                   <button
                     onClick={() => setNavDelivery('all')}
                     className={`px-2.5 py-1 rounded-lg font-medium transition-colors ${
@@ -2621,7 +2835,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
 
                 {/* Фильтр статуса */}
-                <div className="flex items-center gap-1 bg-slate-50 p-1 rounded-xl border border-slate-200">
+                <div className="flex shrink-0 items-center gap-1 bg-slate-50 p-1 rounded-xl border border-slate-200">
                   <button
                     onClick={() => setNavStatus('all')}
                     className={`px-2.5 py-1 rounded-lg font-medium transition-colors ${
@@ -2651,11 +2865,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
               {/* Сортировка */}
               <div className="flex items-center gap-2">
-                <span className="text-slate-400 font-medium">{t('sortBy')}</span>
+                <span className="shrink-0 text-slate-400 font-medium">{t('sortBy')}</span>
                 <select
                   value={navSort}
                   onChange={(e: any) => setNavSort(e.target.value)}
-                  className="p-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none"
+                  className="min-w-0 flex-1 p-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none md:flex-none"
                 >
                   <option value="newest">{t('newestAdmin')}</option>
                   <option value="title">{t('titleAscending')}</option>
@@ -2689,11 +2903,115 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 Сбросить все фильтры
               </button>
             </div>
-          ) : navViewMode === 'table' ? (
+          ) : (
+            <>
+            {/* ТЕЛЕФОН: компактные карточки с действиями в один тап */}
+            <ul className="space-y-2 md:hidden" aria-label="Товары">
+              {visibleAdminProducts.map((p) => {
+                const minPrice = Number(p.min_price_tjs) || 0;
+                const maxPrice = Number(p.max_price_tjs) || 0;
+                const isActive = p.status === 'active';
+                const isStock = p.delivery_type === 'stock';
+                return (
+                  <li key={p.id} className="rounded-2xl border border-slate-200 bg-white p-2.5 shadow-xs">
+                    <div className="flex gap-3">
+                      <button
+                        type="button"
+                        onClick={() => void openProductForEdit(p)}
+                        aria-label={`Открыть товар ${p.title}`}
+                        className="admin-tap-exempt shrink-0"
+                      >
+                        <img
+                          src={p.main_image || 'https://placehold.co/100x100?text=M.Savdo'}
+                          alt=""
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          className="h-[5.5rem] w-[4.5rem] rounded-xl border border-slate-200 object-cover"
+                        />
+                      </button>
+                      <div className="min-w-0 flex-1">
+                        <button
+                          type="button"
+                          onClick={() => void openProductForEdit(p)}
+                          className="admin-tap-exempt block w-full text-left"
+                        >
+                          <span className="line-clamp-2 text-[13px] font-bold leading-snug text-slate-900">{p.title}</span>
+                        </button>
+                        <div className="mt-0.5 flex items-center gap-1 truncate text-[11px] text-slate-500">
+                          <span className="font-mono font-bold text-slate-700">{p.base_sku}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="truncate text-amber-700">{p.category_name || 'Без категории'}</span>
+                          <span aria-hidden="true">·</span>
+                          <Eye className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          <span>{p.views_count || 0}</span>
+                        </div>
+                        <div className="mt-1.5 flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void openQuickPrice(p)}
+                            aria-label={`Изменить цену товара ${p.base_sku}`}
+                            className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 font-mono text-sm font-black text-slate-900 active:bg-amber-100"
+                          >
+                            {minPrice === maxPrice || maxPrice === 0 ? `${minPrice} TJS` : `${minPrice}–${maxPrice} TJS`}
+                            <Edit3 className="h-3.5 w-3.5 text-amber-600" aria-hidden="true" />
+                          </button>
+                          <span className="text-[10px] text-slate-400">{p.variant_count || 0} вар.</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="mt-2 grid grid-cols-[1fr_1fr_44px_44px_44px] gap-1.5">
+                      <button
+                        type="button"
+                        onClick={(e) => void handleQuickToggleStatus(p, e)}
+                        aria-pressed={isActive}
+                        className={`whitespace-nowrap rounded-xl border px-1 text-[11px] font-bold ${isActive ? 'border-emerald-300 bg-emerald-50 text-emerald-800' : 'border-slate-300 bg-slate-100 text-slate-600'}`}
+                      >
+                        <span className={`mr-1 inline-block h-2 w-2 rounded-full align-middle ${isActive ? 'bg-emerald-500' : 'bg-amber-400'}`} aria-hidden="true" />
+                        {isActive ? 'На витрине' : 'Черновик'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => void handleQuickToggleDelivery(p, e)}
+                        className={`inline-flex items-center justify-center gap-1 rounded-xl border px-1 text-[11px] font-bold ${isStock ? 'border-emerald-500 bg-emerald-600 text-white' : 'border-amber-300 bg-amber-100 text-amber-900'}`}
+                      >
+                        {isStock ? <Truck className="h-3.5 w-3.5" aria-hidden="true" /> : <Clock className="h-3.5 w-3.5" aria-hidden="true" />}
+                        {isStock ? 'В наличии' : 'Под заказ'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void openProductForEdit(p)}
+                        title="Редактировать товар"
+                        aria-label={`Редактировать товар ${p.title}`}
+                        className="flex items-center justify-center rounded-xl bg-slate-900 text-amber-400"
+                      >
+                        <Edit3 className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openCategoryEditor(p)}
+                        aria-label={`Изменить категорию товара ${p.title}`}
+                        className="flex items-center justify-center rounded-xl border border-slate-200 text-slate-600"
+                      >
+                        <Layers className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteProduct(p.id)}
+                        aria-label={`Удалить товар ${p.title}`}
+                        className="flex items-center justify-center rounded-xl border border-slate-200 text-slate-400 active:bg-red-50 active:text-red-600"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+            {navViewMode === 'table' ? (
             /* ======================================================== */
             /* РЕЖИМ 1: ТАБЛИЧНЫЙ НАВИГАТОР */
             /* ======================================================== */
-            <div className="bg-white border border-slate-200 rounded-3xl overflow-hidden shadow-xs">
+            <div className="hidden bg-white border border-slate-200 rounded-3xl overflow-hidden shadow-xs md:block">
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs text-slate-600 divide-y divide-slate-100">
                   <thead className="bg-slate-50 text-slate-700 font-bold border-b border-slate-200">
@@ -2898,7 +3216,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             /* ======================================================== */
             /* РЕЖИМ 2: СЕТКА КАРТОЧЕК */
             /* ======================================================== */
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+            <div className="hidden gap-4 md:grid md:grid-cols-3">
               {visibleAdminProducts.map((p) => {
                 const minPrice = Number(p.min_price_tjs) || 0;
                 const maxPrice = Number(p.max_price_tjs) || 0;
@@ -3008,6 +3326,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 );
               })}
             </div>
+            )}
+            </>
           )}
 
           <div className="flex flex-wrap items-center justify-center gap-2 py-3">
@@ -3043,6 +3363,40 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             )}
           </div>
 
+
+          {deletedProducts.length > 0 || !deletedProductsLoaded ? (
+            <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+              <button type="button" aria-expanded={deletedProductsOpen} onClick={() => {
+                const open = !deletedProductsOpen;
+                setDeletedProductsOpen(open);
+                if (open && !deletedProductsLoaded && !deletedProductsLoading) void loadDeletedProducts();
+              }} className="flex w-full items-center justify-between gap-3 text-left">
+                <span className="text-sm font-bold text-slate-900">Недавно удалённые товары{deletedProducts.length ? ` (${deletedProducts.length})` : ''}</span>
+                {deletedProductsOpen ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+              </button>
+              {deletedProductsOpen && <>
+                <p className="mt-1 text-xs text-slate-500">Последние 10 удалений. Товар восстанавливается как черновик вместе с вариантами и ценами.</p>
+                {deletedProductsLoading && <p className="mt-3 text-xs text-slate-500">Загрузка удалённых товаров…</p>}
+                {deletedProductsError && <p role="alert" className="mt-3 text-xs text-red-600">Не удалось загрузить удалённые товары: {deletedProductsError}</p>}
+                {deletedProductsLoaded && deletedProducts.length === 0 && <p className="mt-3 text-xs text-slate-500">Удалённых товаров нет.</p>}
+                {deletedProducts.length > 0 && <ul className="mt-3 divide-y divide-slate-100">
+                  {deletedProducts.map((product) => (
+                    <li key={product.id} className="flex items-center justify-between gap-3 py-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-900">{product.title}</div>
+                        <div className="text-[10px] text-slate-500">{product.base_sku} · {product.deleted_at} UTC</div>
+                      </div>
+                      <button type="button" disabled={restoringProductId !== null}
+                        onClick={() => void handleRestoreProduct(product.id)}
+                        className="shrink-0 rounded-lg border border-emerald-300 px-3 py-2 text-xs font-bold text-emerald-700 disabled:opacity-50">
+                        {restoringProductId === product.id ? 'Восстановление…' : 'Восстановить'}
+                      </button>
+                    </li>
+                  ))}
+                </ul>}
+              </>}
+            </section>
+          ) : null}
         </div>
       )}
 
@@ -3610,10 +3964,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       {/* ВКЛАДКА 4: ЗАКАЗЫ КЛИЕНТОВ (ТРЕБОВАНИЕ 6) */}
       {/* ======================================================== */}
       {activeTab === 'orders' && (
-        <div className="space-y-5">
+        <div className="space-y-3 sm:space-y-5">
           {/* Верхняя карточка с метриками заказов */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-xs">
+          <div className="-mx-1 flex snap-x gap-2 overflow-x-auto px-1 pb-1 sm:mx-0 sm:grid sm:grid-cols-4 sm:gap-3 sm:overflow-visible sm:p-0">
+            <div className="min-w-[8.5rem] shrink-0 snap-start p-3 sm:min-w-0 sm:p-4 bg-white border border-slate-200 rounded-2xl shadow-xs">
               <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
                 Всего заказов
               </span>
@@ -3621,7 +3975,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 {orders.length}
               </span>
             </div>
-            <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl shadow-xs">
+            <div className="min-w-[8.5rem] shrink-0 snap-start p-3 sm:min-w-0 sm:p-4 bg-amber-50 border border-amber-200 rounded-2xl shadow-xs">
               <span className="text-[10px] font-bold text-amber-800 uppercase tracking-wider block">
                 Новые заказы
               </span>
@@ -3629,7 +3983,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 {orders.filter((o) => o.status === 'new').length}
               </span>
             </div>
-            <div className="p-4 bg-blue-50 border border-blue-200 rounded-2xl shadow-xs">
+            <div className="min-w-[8.5rem] shrink-0 snap-start p-3 sm:min-w-0 sm:p-4 bg-blue-50 border border-blue-200 rounded-2xl shadow-xs">
               <span className="text-[10px] font-bold text-blue-800 uppercase tracking-wider block">
                 В пути из Китая
               </span>
@@ -3637,26 +3991,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 {orders.filter((o) => ['processing', 'ordered_china', 'in_transit'].includes(o.status)).length}
               </span>
             </div>
-            <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl shadow-xs">
+            <div className="min-w-[8.5rem] shrink-0 snap-start p-3 sm:min-w-0 sm:p-4 bg-emerald-50 border border-emerald-200 rounded-2xl shadow-xs">
               <span className="text-[10px] font-bold text-emerald-800 uppercase tracking-wider block">
                 Сумма заказов
               </span>
               <span className="text-lg sm:text-xl font-black text-emerald-950 font-mono mt-0.5 block">
-                {orders.reduce((sum, o) => sum + (o.total_amount || 0), 0)} TJS
+                {orders.reduce((sum, o) => sum + (Number(o.total_amount_tjs ?? o.total_amount) || 0), 0)} TJS
               </span>
             </div>
           </div>
 
           {/* Панель фильтров заказов */}
-          <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3 shadow-xs">
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+          <div className="sticky top-0 z-20 -mx-1.5 space-y-2 border-b border-slate-200 bg-white/95 px-1.5 py-2 backdrop-blur md:static md:mx-0 md:space-y-3 md:rounded-2xl md:border md:bg-white md:p-4 md:shadow-xs">
+            <div className="flex items-center justify-between gap-2 sm:gap-3">
               <div className="relative flex-1">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <input
-                  type="text"
+                  type="search"
+                  inputMode="search"
+                  enterKeyHint="search"
+                  autoComplete="off"
+                  aria-label="Поиск заказов"
                   value={orderSearch}
                   onChange={(e) => setOrderSearch(e.target.value)}
-                  placeholder="Поиск по номеру заказа (#MS-...), имени клиента или телефону..."
+                  placeholder="Номер MS-…, имя или телефон"
                   className="w-full pl-9 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:bg-white focus:border-amber-400 focus:outline-hidden"
                 />
               </div>
@@ -3665,19 +4023,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 type="button"
                 onClick={loadOrders}
                 disabled={isLoadingOrders}
-                className="px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors shrink-0"
+                aria-label="Обновить список заказов"
+                className="px-3 sm:px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors shrink-0"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isLoadingOrders ? 'animate-spin' : ''}`} />
-                <span>Обновить список</span>
+                <span className="hidden sm:inline">Обновить список</span>
               </button>
             </div>
 
             {/* Фильтры по статусам */}
-            <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
+            <div className="-mx-1 flex items-center gap-1.5 overflow-x-auto px-1 pb-0.5 text-xs font-semibold scrollbar-none md:mx-0 md:flex-wrap md:overflow-visible md:p-0">
               <button
                 type="button"
                 onClick={() => setOrderStatusFilter('all')}
-                className={`px-3 py-1.5 rounded-xl transition-all ${
+                className={`shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl transition-all ${
                   orderStatusFilter === 'all'
                     ? 'bg-slate-900 text-white shadow-xs'
                     : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
@@ -3688,7 +4047,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setOrderStatusFilter('new')}
-                className={`px-3 py-1.5 rounded-xl transition-all ${
+                className={`shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl transition-all ${
                   orderStatusFilter === 'new'
                     ? 'bg-amber-500 text-black font-bold shadow-xs'
                     : 'bg-amber-50 text-amber-900 hover:bg-amber-100'
@@ -3699,57 +4058,57 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setOrderStatusFilter('processing')}
-                className={`px-3 py-1.5 rounded-xl transition-all ${
+                className={`shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl transition-all ${
                   orderStatusFilter === 'processing'
                     ? 'bg-blue-600 text-white font-bold shadow-xs'
                     : 'bg-blue-50 text-blue-900 hover:bg-blue-100'
                 }`}
               >
-                🔵 В обработке
+                🔵 В обработке ({orders.filter((o) => o.status === 'processing').length})
               </button>
               <button
                 type="button"
                 onClick={() => setOrderStatusFilter('ordered_china')}
-                className={`px-3 py-1.5 rounded-xl transition-all ${
+                className={`shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl transition-all ${
                   orderStatusFilter === 'ordered_china'
                     ? 'bg-purple-600 text-white font-bold shadow-xs'
                     : 'bg-purple-50 text-purple-900 hover:bg-purple-100'
                 }`}
               >
-                🟣 Заказан в Китае
+                🟣 Заказан в Китае ({orders.filter((o) => o.status === 'ordered_china').length})
               </button>
               <button
                 type="button"
                 onClick={() => setOrderStatusFilter('in_transit')}
-                className={`px-3 py-1.5 rounded-xl transition-all ${
+                className={`shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl transition-all ${
                   orderStatusFilter === 'in_transit'
                     ? 'bg-indigo-600 text-white font-bold shadow-xs'
                     : 'bg-indigo-50 text-indigo-900 hover:bg-indigo-100'
                 }`}
               >
-                🚚 В пути
+                🚚 В пути ({orders.filter((o) => o.status === 'in_transit').length})
               </button>
               <button
                 type="button"
                 onClick={() => setOrderStatusFilter('delivered')}
-                className={`px-3 py-1.5 rounded-xl transition-all ${
+                className={`shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl transition-all ${
                   orderStatusFilter === 'delivered'
                     ? 'bg-emerald-600 text-white font-bold shadow-xs'
                     : 'bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
                 }`}
               >
-                🟢 Выдан / Доставлен
+                🟢 Выдан / Доставлен ({orders.filter((o) => o.status === 'delivered').length})
               </button>
               <button
                 type="button"
                 onClick={() => setOrderStatusFilter('cancelled')}
-                className={`px-3 py-1.5 rounded-xl transition-all ${
+                className={`shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl transition-all ${
                   orderStatusFilter === 'cancelled'
                     ? 'bg-red-600 text-white font-bold shadow-xs'
                     : 'bg-red-50 text-red-900 hover:bg-red-100'
                 }`}
               >
-                🔴 Отменен
+                🔴 Отменен ({orders.filter((o) => o.status === 'cancelled').length})
               </button>
             </div>
           </div>
@@ -3809,12 +4168,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           openOrderEditor(order);
                         }
                       }}
-                      className="bg-white border border-slate-200 rounded-3xl p-5 shadow-xs space-y-4 hover:border-emerald-300 transition-colors cursor-pointer"
+                      className="bg-white border border-slate-200 rounded-2xl p-3 sm:rounded-3xl sm:p-5 shadow-xs space-y-3 sm:space-y-4 hover:border-emerald-300 transition-colors cursor-pointer"
                     >
                       {/* Хедер карточки заказа */}
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono text-base font-black text-slate-900 px-2.5 py-1 bg-slate-100 rounded-xl border border-slate-200">
+                          <span className="font-mono text-sm sm:text-base font-black text-slate-900 px-2.5 py-1 bg-slate-100 rounded-xl border border-slate-200">
                             {order.order_number}
                           </span>
 
@@ -3839,15 +4198,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           </span>
                         </div>
 
-                        {/* Управление статусом заказа */}
-                        <div className="flex items-center gap-2">
+                        {/* Управление статусом заказа: на телефоне — крупная кнопка следующего шага */}
+                        <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+                          {ORDER_NEXT_STATUS[order.status] && (
+                            <button
+                              type="button"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                void handleUpdateOrderStatus(order.id, ORDER_NEXT_STATUS[order.status]!.status);
+                              }}
+                              className="order-first inline-flex min-h-11 w-full items-center justify-center gap-1.5 rounded-xl bg-black px-3 text-xs font-black text-amber-400 sm:order-none sm:min-h-0 sm:w-auto sm:py-1.5"
+                            >
+                              <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                              {ORDER_NEXT_STATUS[order.status]!.action}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={(event) => {
                               event.stopPropagation();
                               openOrderEditor(order);
                             }}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-800 hover:bg-emerald-100 text-xs font-bold"
+                            className="inline-flex shrink-0 items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-800 hover:bg-emerald-100 text-xs font-bold"
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                             Изменить
@@ -3856,7 +4228,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             value={order.status}
                             onClick={(event) => event.stopPropagation()}
                             onChange={(e) => handleUpdateOrderStatus(order.id, e.target.value)}
-                            className="text-xs font-bold px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-xl focus:border-amber-400 focus:outline-hidden"
+                            aria-label={`Статус заказа ${order.order_number}`}
+                            className="min-w-0 flex-1 sm:flex-none text-xs font-bold px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-xl focus:border-amber-400 focus:outline-hidden"
                           >
                             <option value="new">🟡 Новый</option>
                             <option value="processing">🔵 В обработке</option>
@@ -3872,8 +4245,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               event.stopPropagation();
                               handleDeleteOrder(order.id, order.order_number);
                             }}
-                            className="p-1.5 text-slate-400 hover:text-red-600 rounded-lg hover:bg-red-50 transition-colors"
+                            className="flex shrink-0 items-center justify-center p-1.5 text-slate-400 hover:text-red-600 rounded-lg hover:bg-red-50 transition-colors"
                             title="Удалить заказ"
+                            aria-label={`Удалить заказ ${order.order_number}`}
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -3881,25 +4255,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       </div>
 
                       {/* Клиент и связь */}
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 bg-slate-50/80 rounded-2xl border border-slate-100 text-xs">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 p-3 sm:p-3.5 bg-slate-50/80 rounded-2xl border border-slate-100 text-xs">
                         <div>
                           <span className="text-[10px] font-bold text-slate-400 block mb-0.5">ИМЯ ПОКУПАТЕЛЯ:</span>
                           <span className="font-bold text-slate-900">{order.customer_name || 'Клиент WhatsApp'}</span>
                         </div>
 
-                        <div>
+                        <div className="order-last col-span-2 sm:order-none sm:col-span-1">
                           <span className="text-[10px] font-bold text-slate-400 block mb-0.5">ТЕЛЕФОН:</span>
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="font-mono font-bold text-slate-900">{order.customer_phone || 'Не указан'}</span>
+                            {cleanPhone && (
+                              <a
+                                href={`tel:${(order.customer_phone || '').replace(/[^\d+]/g, '')}`}
+                                onClick={(event) => event.stopPropagation()}
+                                className="inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-slate-800 sm:hidden"
+                              >
+                                <Phone className="h-4 w-4" aria-hidden="true" />
+                                <span>Позвонить</span>
+                              </a>
+                            )}
                             {cleanPhone && (
                               <a
                                 href={`https://wa.me/${cleanPhone}?text=${encodeURIComponent(`Здравствуйте, ${order.customer_name || ''}! По поводу вашего заказа ${order.order_number} в магазине M.Savdo:`)}`}
                                 target="_blank"
                                 rel="noreferrer"
                                 onClick={(event) => event.stopPropagation()}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-bold transition-colors"
+                                className="inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white transition-colors hover:bg-emerald-700 sm:min-h-0 sm:flex-none sm:gap-1 sm:rounded-lg sm:px-2 sm:py-0.5 sm:text-[10px]"
                               >
-                                <MessageSquare className="w-3 h-3" />
+                                <MessageSquare className="h-4 w-4 sm:h-3 sm:w-3" />
                                 <span>WhatsApp</span>
                               </a>
                             )}
@@ -3924,7 +4308,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         </span>
                         <div className="divide-y divide-slate-100 border border-slate-100 rounded-2xl overflow-hidden bg-white">
                           {(order.items || []).map((it, idx) => (
-                            <div key={idx} className="p-3 flex items-center justify-between gap-3 text-xs">
+                            <div key={idx} className="p-2.5 sm:p-3 flex items-center justify-between gap-3 text-xs">
                               <div className="flex items-center gap-3 min-w-0">
                                 {it.image && (
                                   <img
@@ -3938,7 +4322,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                   <div className="font-bold text-slate-900 truncate">
                                     {it.title}
                                   </div>
-                                  <div className="text-[11px] text-slate-500 flex items-center gap-2 mt-0.5">
+                                  <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
                                     <span>Цвет: <strong>{it.color || 'Стандарт'}</strong></span>
                                     <span>·</span>
                                     <span>Разм: <strong>{it.size || 'One Size'}</strong></span>
@@ -3970,23 +4354,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       {editingOrder && (
         <div
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/70 p-3 backdrop-blur-sm"
+          className="fixed inset-0 z-[60] flex items-stretch justify-center bg-slate-950/70 backdrop-blur-sm sm:items-center sm:p-3"
           onClick={() => setEditingOrder(null)}
         >
           <form
             onSubmit={saveEditedOrder}
             onClick={(event) => event.stopPropagation()}
-            className="max-h-[94vh] w-full max-w-4xl space-y-5 overflow-y-auto rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl sm:p-7"
+            className="h-[100dvh] max-h-[100dvh] w-full max-w-4xl space-y-5 overflow-y-auto overscroll-contain bg-white p-4 shadow-2xl sm:h-auto sm:max-h-[94vh] sm:rounded-3xl sm:border sm:border-slate-200 sm:p-7"
           >
-            <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-4">
+            <div className="sticky -top-4 z-20 -mx-4 -mt-4 flex items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 py-2 sm:static sm:m-0 sm:items-start sm:p-0 sm:pb-4">
               <div>
-                <h2 className="text-xl font-black text-slate-900">Редактирование заказа</h2>
+                <h2 className="text-lg font-black text-slate-900 sm:text-xl">Редактирование заказа</h2>
                 <p className="mt-1 font-mono text-sm font-bold text-slate-500">{editingOrder.order_number}</p>
               </div>
               <button
                 type="button"
                 onClick={() => setEditingOrder(null)}
-                className="rounded-xl p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-900"
                 aria-label="Закрыть"
               >
                 <X className="h-5 w-5" />
@@ -4016,6 +4400,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <label className="space-y-1 text-xs font-bold text-slate-700">
                 Телефон
                 <input
+                  type="tel"
+                  inputMode="tel"
+                  autoComplete="tel"
                   value={editingOrder.customer_phone || ''}
                   onChange={(event) => setEditingOrder({ ...editingOrder, customer_phone: event.target.value })}
                   className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm font-medium outline-none focus:border-emerald-500"
@@ -4049,6 +4436,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 Итоговая сумма к оплате (TJS)
                 <input
                   type="number"
+                  inputMode="decimal"
                   min="0"
                   step="0.01"
                   required
@@ -4079,7 +4467,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
 
               {(editingOrder.items || []).map((item, index) => (
-                <div key={item.id ?? `order-item-${index}`} className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                <div key={item.id ?? `order-item-${index}`} className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-3 sm:p-4">
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-xs font-extrabold text-slate-700">Позиция {index + 1}</span>
                     <button
@@ -4100,7 +4488,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900 outline-none focus:border-emerald-500"
                     />
                   </label>
-                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                  <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
                     <label className="space-y-1 text-[11px] font-bold text-slate-600">
                       Цвет
                       <input
@@ -4117,7 +4505,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900 outline-none focus:border-emerald-500"
                       />
                     </label>
-                    <label className="space-y-1 text-[11px] font-bold text-slate-600">
+                    <label className="col-span-2 space-y-1 text-[11px] font-bold text-slate-600 lg:col-span-1">
                       Артикул / SKU
                       <input
                         value={item.variant_sku || ''}
@@ -4129,6 +4517,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       Количество
                       <input
                         type="number"
+                        inputMode="numeric"
                         min="1"
                         step="1"
                         required
@@ -4141,6 +4530,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       Цена за штуку (TJS)
                       <input
                         type="number"
+                        inputMode="decimal"
                         min="0"
                         step="0.01"
                         required
@@ -4154,11 +4544,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               ))}
             </section>
 
-            <div className="sticky bottom-0 flex justify-end border-t border-slate-200 bg-white pt-4">
+            <div className="sticky -bottom-4 z-20 -mx-4 -mb-4 flex justify-end border-t border-slate-200 bg-white px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3 sm:static sm:bottom-0 sm:m-0 sm:p-0 sm:pt-4 sm:sticky">
               <button
                 type="submit"
                 disabled={isSavingOrder}
-                className="inline-flex min-h-14 w-full items-center justify-center gap-2 rounded-2xl bg-emerald-700 px-8 py-4 text-base font-black text-white shadow-lg transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
+                className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl bg-emerald-700 px-8 py-3 text-base font-black text-white shadow-lg transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
               >
                 {isSavingOrder ? <RefreshCw className="h-5 w-5 animate-spin" /> : <Save className="h-5 w-5" />}
                 {isSavingOrder ? 'Сохранение...' : 'Сохранить изменения'}
@@ -4172,9 +4562,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       {/* МОДАЛЬНОЕ ОКНО СОЗДАНИЯ И РЕДАКТИРОВАНИЯ ТОВАРА */}
       {/* ======================================================== */}
       {editingProduct && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in">
-          <div className="bg-white rounded-3xl max-w-4xl w-full p-5 sm:p-7 shadow-2xl border border-slate-200 max-h-[94vh] overflow-y-auto space-y-5 text-xs">
-            <div className="flex justify-between items-start border-b border-slate-200 pb-3">
+        <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-slate-900/60 backdrop-blur-sm animate-fade-in sm:items-center sm:p-4">
+          <div role="dialog" aria-modal="true" aria-label="Редактор товара" className="h-[100dvh] max-h-[100dvh] w-full max-w-4xl space-y-5 overflow-y-auto overscroll-contain bg-white p-4 text-xs shadow-2xl sm:h-auto sm:max-h-[94vh] sm:rounded-3xl sm:border sm:border-slate-200 sm:p-7">
+            <div className="sticky -top-4 z-20 -mx-4 -mt-4 flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-2 sm:static sm:m-0 sm:items-start sm:p-0 sm:pb-3">
               <div>
                 <div className="flex items-center gap-2">
                   <h3 className="text-base sm:text-lg font-bold text-slate-900 font-heading">
@@ -4184,13 +4574,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     {editingProduct.base_sku}
                   </span>
                 </div>
-                <p className="text-[11px] text-slate-400 mt-0.5">
+                <p className="hidden text-[11px] text-slate-400 mt-0.5 sm:block">
                   Описание с характеристиками, фото вариантов из файлов/буфера и матрица SKU
                 </p>
               </div>
               <button 
-                onClick={() => setEditingProduct(null)} 
-                className="p-1.5 text-slate-400 hover:text-slate-800 rounded-lg hover:bg-slate-100 transition-colors"
+                type="button"
+                onClick={() => setEditingProduct(null)}
+                aria-label="Закрыть редактор"
+                className="flex h-11 w-11 shrink-0 items-center justify-center text-base text-slate-400 hover:text-slate-800 rounded-lg hover:bg-slate-100 transition-colors sm:h-auto sm:w-auto sm:p-1.5"
               >
                 ✕
               </button>
@@ -4516,8 +4908,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     type="url"
                     value={newImageUrl}
                     onChange={(e) => setNewImageUrl(e.target.value)}
+                    inputMode="url"
                     placeholder="Или вставьте прямую ссылку на фото (https://...)"
-                    className="flex-1 p-2 bg-white border border-slate-300 rounded-xl text-xs"
+                    className="min-w-0 flex-1 p-2 bg-white border border-slate-300 rounded-xl text-xs"
                   />
                   <button
                     type="button"
@@ -4530,7 +4923,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
                 {/* Сетка фото в модале */}
                 {editingProduct.images && editingProduct.images.length > 0 && (
-                  <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2.5 pt-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2.5 pt-2">
                     {editingProduct.images.map((img: string, idx: number) => {
                       const isMain = idx === 0;
                       return (
@@ -4552,14 +4945,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             {isMain ? '★ Главное' : idx + 1}
                           </span>
                           <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-0.5 bg-black/70 p-0.5">
-                            <button type="button" onClick={() => moveGalleryImage(idx, idx - 1)} disabled={idx === 0} className="h-6 w-6 rounded bg-white/90 text-xs font-bold text-black disabled:opacity-30" title="Влево">←</button>
+                            <button type="button" onClick={() => moveGalleryImage(idx, idx - 1)} disabled={idx === 0} className="admin-tap-exempt h-9 w-8 rounded bg-white/90 text-sm font-bold text-black disabled:opacity-30 sm:h-6 sm:w-6 sm:text-xs" title="Влево">←</button>
                             {!isMain && (
-                              <button type="button" onClick={() => moveGalleryImage(idx, 0)} className="h-6 rounded bg-amber-400 px-1.5 text-[10px] font-black text-black" title="Сделать главным">★</button>
+                              <button type="button" onClick={() => moveGalleryImage(idx, 0)} className="admin-tap-exempt h-9 rounded bg-amber-400 px-2 text-xs font-black text-black sm:h-6 sm:px-1.5 sm:text-[10px]" title="Сделать главным">★</button>
                             )}
-                            <button type="button" onClick={() => handleRemoveGalleryImage(idx)} className="h-6 w-6 rounded bg-red-600 text-white" title="Удалить фото">
+                            <button type="button" onClick={() => handleRemoveGalleryImage(idx)} className="admin-tap-exempt h-9 w-8 rounded bg-red-600 text-white sm:h-6 sm:w-6" title="Удалить фото">
                               <Trash2 className="mx-auto h-3 w-3" />
                             </button>
-                            <button type="button" onClick={() => moveGalleryImage(idx, idx + 1)} disabled={idx === editingProduct.images.length - 1} className="h-6 w-6 rounded bg-white/90 text-xs font-bold text-black disabled:opacity-30" title="Вправо">→</button>
+                            <button type="button" onClick={() => moveGalleryImage(idx, idx + 1)} disabled={idx === editingProduct.images.length - 1} className="admin-tap-exempt h-9 w-8 rounded bg-white/90 text-sm font-bold text-black disabled:opacity-30 sm:h-6 sm:w-6 sm:text-xs" title="Вправо">→</button>
                           </div>
                         </div>
                       );
@@ -4576,14 +4969,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       Назначьте фото каждому цвету. Оно появится рядом с названием цвета в карточке товара.
                     </p>
                   </div>
-                  <div className="grid gap-2 sm:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {editingColorOptions.map((color) => {
                       const colorImageSpec = (editingProduct.specifications || []).find(
                         (spec: { name: string; value: string }) => spec.name === `${COLOR_IMAGE_SPEC_PREFIX}${color}`,
                       );
                       const colorImageSelectId = `color-image-${editingProduct.id}-${editingColorOptions.indexOf(color)}`;
                       return (
-                        <div key={color} className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2">
+                        <div key={color} className="flex min-w-0 items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2">
                           {colorImageSpec?.value ? (
                             <img
                               src={colorImageSpec.value}
@@ -4613,7 +5006,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             value={colorImageSpec?.value || ''}
                             onChange={(event) => handleUpdateColorImage(color, event.target.value)}
                             aria-label={`Фото для цвета ${color}`}
-                            className="max-w-36 rounded-lg border border-slate-300 bg-white p-2 text-[10px]"
+                            className="w-28 min-w-0 shrink rounded-lg border border-slate-300 bg-white p-2 text-[10px] sm:w-auto sm:max-w-36"
                           >
                             <option value="">Не назначено</option>
                             {(editingProduct.images || []).map((image: string, imageIndex: number) => (
@@ -4786,7 +5179,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleUpdateVariantField(vIdx, 'image_url', '')}
-                                className="absolute -top-1 -right-1 bg-red-600 text-white rounded-full w-3.5 h-3.5 flex items-center justify-center text-[9px] shadow-xs hover:bg-red-700"
+                                className="admin-tap-exempt absolute -top-1.5 -right-1.5 bg-red-600 text-white rounded-full w-5 h-5 sm:-top-1 sm:-right-1 sm:w-3.5 sm:h-3.5 flex items-center justify-center text-[10px] sm:text-[9px] shadow-xs hover:bg-red-700"
                                 title="Очистить фото"
                               >
                                 ✕
@@ -4855,19 +5248,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
 
               {/* Кнопки сохранения */}
-              <div className="pt-4 flex justify-between items-center border-t border-slate-200">
+              <div className="sticky -bottom-4 z-20 -mx-4 -mb-4 flex items-center justify-between gap-2 border-t border-slate-200 bg-white px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3 sm:static sm:m-0 sm:p-0 sm:pt-4">
                 <button
                   type="button"
                   disabled={isSavingProduct}
                   onClick={() => setEditingProduct(null)}
-                  className="px-4 py-2 border border-slate-300 rounded-xl text-slate-600 font-medium hover:bg-slate-50 transition-colors"
+                  className="min-h-12 px-4 py-2 sm:min-h-0 border border-slate-300 rounded-xl text-slate-600 font-medium hover:bg-slate-50 transition-colors"
                 >
                   Отмена
                 </button>
                 <button
                   type="submit"
                   disabled={isSavingProduct}
-                  className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl transition-colors shadow-sm disabled:opacity-50 flex items-center gap-2"
+                  className="min-h-12 flex-1 justify-center px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold rounded-xl transition-colors shadow-sm disabled:opacity-50 flex items-center gap-2 sm:min-h-0 sm:flex-none sm:text-xs"
                 >
                   {isSavingProduct ? (
                     <>
@@ -4915,12 +5308,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       )}
 
       {categoryEditorProduct && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 p-4" role="presentation">
+        <div className="fixed inset-0 z-[70] flex items-end justify-center bg-slate-950/60 sm:items-center sm:p-4" role="presentation">
           <section
             role="dialog"
             aria-modal="true"
             aria-labelledby="product-category-dialog-title"
-            className="w-full max-w-md space-y-4 rounded-2xl bg-white p-5 shadow-2xl"
+            className="w-full max-w-md space-y-4 rounded-t-3xl bg-white p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl sm:rounded-2xl sm:p-5"
           >
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -4931,7 +5324,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 type="button"
                 onClick={() => setCategoryEditorProduct(null)}
                 disabled={isSavingCategory}
-                className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"
+                className="flex shrink-0 items-center justify-center rounded-lg p-2 text-slate-500 hover:bg-slate-100"
                 aria-label="Закрыть"
               >
                 <X className="h-4 w-4" />
@@ -4950,7 +5343,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 ))}
               </select>
             </label>
-            <div className="flex justify-end gap-2">
+            <div className="grid grid-cols-2 gap-2 sm:flex sm:justify-end">
               <button
                 type="button"
                 onClick={() => setCategoryEditorProduct(null)}
@@ -4988,6 +5381,95 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         onClose={() => setIsExportModalOpen(false)}
       />
 
+      {/* Быстрая правка цены: шторка снизу на телефоне, окно по центру на широком экране */}
+      {quickPrice && (
+        <div className="fixed inset-0 z-[75] flex items-end justify-center bg-black/50 md:items-center md:p-4" onClick={() => { if (!quickPrice.saving) setQuickPrice(null); }}>
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="quick-price-title"
+            onClick={(event) => event.stopPropagation()}
+            onSubmit={(event) => { event.preventDefault(); void saveQuickPrice(); }}
+            className="flex max-h-[88dvh] w-full flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl md:max-w-md md:rounded-3xl"
+          >
+            <div className="flex items-center gap-3 border-b border-slate-100 px-4 py-3">
+              <img src={quickPrice.product.main_image || 'https://placehold.co/100x100?text=M.Savdo'} alt="" referrerPolicy="no-referrer" className="h-12 w-10 shrink-0 rounded-lg border border-slate-200 object-cover" />
+              <div className="min-w-0 flex-1">
+                <h3 id="quick-price-title" className="text-sm font-black text-slate-900">Цена, TJS</h3>
+                <p className="truncate text-[11px] text-slate-500"><span className="font-mono font-bold">{quickPrice.product.base_sku}</span> · {quickPrice.product.title}</p>
+              </div>
+              <button type="button" onClick={() => setQuickPrice(null)} disabled={quickPrice.saving} aria-label="Закрыть" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-slate-500 hover:bg-slate-100">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="flex-1 space-y-3 overflow-y-auto px-4 py-3">
+              {quickPrice.loading && <p className="py-6 text-center text-xs text-slate-500">Загрузка вариантов…</p>}
+              {!quickPrice.loading && quickPrice.variants.length === 0 && !quickPrice.error && (
+                <p className="py-6 text-center text-xs text-slate-500">У товара нет вариантов. Откройте полный редактор.</p>
+              )}
+              {quickPrice.variants.length > 1 && (
+                <label className="block rounded-2xl border border-amber-200 bg-amber-50 p-3">
+                  <span className="text-[11px] font-bold text-amber-800">Одна цена для всех {quickPrice.variants.length} вариантов</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    enterKeyHint="done"
+                    value={quickPrice.all}
+                    placeholder="Например, 250"
+                    onChange={(event) => {
+                      const value = event.target.value.replace(/\D/g, '');
+                      setQuickPrice((current) => current && {
+                        ...current,
+                        all: value,
+                        drafts: value ? Object.fromEntries(current.variants.map((variant) => [variant.id, value])) : current.drafts,
+                        error: '',
+                      });
+                    }}
+                    className="mt-1.5 w-full rounded-xl border border-amber-300 bg-white px-3 py-2.5 font-mono text-base font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                  />
+                </label>
+              )}
+              {quickPrice.variants.map((variant, index) => {
+                const label = [variant.color, variant.size].filter(Boolean).join(' · ') || `Вариант ${index + 1}`;
+                return (
+                  <label key={variant.id} className="flex items-center gap-3">
+                    {variant.image_url
+                      ? <img src={variant.image_url} alt="" referrerPolicy="no-referrer" className="h-11 w-11 shrink-0 rounded-lg border border-slate-200 object-cover" />
+                      : <span className="h-11 w-11 shrink-0 rounded-lg bg-slate-100" aria-hidden="true" />}
+                    <span className="min-w-0 flex-1 text-xs font-semibold leading-snug text-slate-700 line-clamp-2">{label}</span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      enterKeyHint="done"
+                      aria-label={`Цена варианта ${label}`}
+                      value={quickPrice.drafts[variant.id] ?? ''}
+                      onChange={(event) => {
+                        const value = event.target.value.replace(/\D/g, '');
+                        setQuickPrice((current) => current && { ...current, all: '', drafts: { ...current.drafts, [variant.id]: value }, error: '' });
+                      }}
+                      className="w-28 shrink-0 rounded-xl border border-slate-300 px-3 py-2.5 text-right font-mono text-base font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                    />
+                  </label>
+                );
+              })}
+              {quickPrice.error && <p role="alert" className="rounded-xl bg-red-50 p-2.5 text-xs font-semibold text-red-700">{quickPrice.error}</p>}
+            </div>
+            <div className="grid grid-cols-[1fr_2fr] gap-2 border-t border-slate-100 bg-white px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3">
+              <button type="button" onClick={() => setQuickPrice(null)} disabled={quickPrice.saving} className="min-h-12 rounded-2xl border border-slate-300 text-sm font-bold text-slate-700">
+                Отмена
+              </button>
+              <button type="submit" disabled={quickPrice.loading || quickPrice.saving || quickPrice.variants.length === 0} className="min-h-12 rounded-2xl bg-black text-sm font-black text-amber-400 disabled:opacity-50">
+                {quickPrice.saving ? 'Сохранение…' : 'Сохранить цену'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Отступ под нижнюю навигацию админки на телефоне */}
+      <div className="h-4 md:hidden" aria-hidden="true" />
     </div>
   );
 };

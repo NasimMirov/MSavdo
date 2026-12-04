@@ -1144,7 +1144,7 @@ export default function App() {
       {/* ======================================================== */}
       {/* 1. ШАПКА МАГАЗИНА: ЖЕЛТО-ЧЕРНЫЙ СТИЛЬ M.SAVDO */}
       {/* ======================================================== */}
-      <header className={`${currentView === 'video' ? 'hidden' : 'sticky'} top-0 z-40 brand-header text-slate-950`}>
+      <header className={`${currentView === 'video' ? 'hidden' : currentView === 'admin' ? 'hidden md:block md:sticky' : 'sticky'} top-0 z-40 brand-header text-slate-950`}>
         <HeaderLeaves />
         <div className="relative z-[1] mx-auto flex min-h-14 max-w-[1920px] flex-wrap items-center gap-2 px-3 py-2 sm:min-h-[76px] sm:flex-nowrap sm:gap-6 sm:px-4 lg:px-6">
           
@@ -1925,7 +1925,7 @@ export default function App() {
           )}
         </>
       )}
-      <nav aria-label="Основная навигация" className={`${currentView === 'video' ? 'hidden' : 'grid'} fixed bottom-0 left-0 right-0 z-40 grid-cols-5 border-t border-[#f4c542]/25 bg-black/90 pt-1 pb-[calc(0.25rem+env(safe-area-inset-bottom))] pl-[max(0.25rem,env(safe-area-inset-left))] pr-[max(0.25rem,env(safe-area-inset-right))] text-white shadow-2xl backdrop-blur-md md:hidden`}>
+      <nav aria-label="Основная навигация" className={`${currentView === 'video' || currentView === 'admin' ? 'hidden' : 'grid'} fixed bottom-0 left-0 right-0 z-40 grid-cols-5 border-t border-[#f4c542]/25 bg-black/90 pt-1 pb-[calc(0.25rem+env(safe-area-inset-bottom))] pl-[max(0.25rem,env(safe-area-inset-left))] pr-[max(0.25rem,env(safe-area-inset-right))] text-white shadow-2xl backdrop-blur-md md:hidden`}>
         <button
           type="button"
           onClick={() => {

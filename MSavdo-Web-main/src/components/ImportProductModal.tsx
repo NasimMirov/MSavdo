@@ -31,6 +31,7 @@ export const ImportProductModal: React.FC<ImportProductModalProps> = ({
   const [parsedPreview, setParsedPreview] = useState<any | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const inApp = typeof window !== 'undefined' && typeof window.MSavdoApp?.openMarket === 'function';
 
   if (!isOpen) return null;
 
@@ -345,45 +346,47 @@ export const ImportProductModal: React.FC<ImportProductModalProps> = ({
   const hasHtml = htmlCode.includes('<html') || htmlCode.includes('<div') || htmlCode.includes('<script');
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-950/75 backdrop-blur-md animate-fade-in">
-      <div className="bg-white rounded-3xl max-w-4xl w-full max-h-[92vh] overflow-hidden shadow-2xl border border-slate-200 flex flex-col">
+    <div className="fixed inset-0 z-[80] flex items-stretch justify-center bg-slate-950/75 backdrop-blur-md animate-fade-in sm:z-50 sm:items-center sm:p-5">
+      <div role="dialog" aria-modal="true" aria-label="Импорт товара" className="flex h-[100dvh] max-h-[100dvh] w-full max-w-4xl flex-col overflow-hidden bg-white shadow-2xl sm:h-auto sm:max-h-[92vh] sm:rounded-3xl sm:border sm:border-slate-200">
         
         {/* Шапка */}
-        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-gradient-to-r from-slate-900 to-black text-white">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-gradient-to-r from-slate-900 to-black px-4 py-2 pt-[calc(0.5rem+env(safe-area-inset-top))] text-white sm:px-6 sm:py-4">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-xl bg-amber-400 text-black flex items-center justify-center font-black">
               <Code2 className="w-5 h-5" />
             </div>
             <div>
               <h2 className="text-base font-bold text-white tracking-tight">Импорт товара</h2>
-              <p className="text-xs text-slate-400">Извлечение характеристик из кода страницы</p>
+              <p className="hidden text-xs text-slate-400 sm:block">Извлечение характеристик из кода страницы</p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-2 text-slate-400 hover:text-white hover:bg-white/10 rounded-xl transition-colors"
+            aria-label="Закрыть импорт"
+            className="flex h-11 w-11 shrink-0 items-center justify-center text-slate-400 hover:text-white hover:bg-white/10 rounded-xl transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Вкладки */}
-        <div className="border-b border-slate-200 px-6 pt-3 flex gap-4 text-xs font-bold bg-slate-50 overflow-x-auto">
+        <div className="flex shrink-0 gap-4 overflow-x-auto border-b border-slate-200 bg-slate-50 px-4 pt-1 text-xs font-bold scrollbar-none sm:px-6 sm:pt-3">
           <button
             onClick={() => setActiveTab('html')}
-            className={`pb-3 flex items-center gap-2 border-b-2 transition-all whitespace-nowrap ${
+            className={`shrink-0 pb-3 flex items-center gap-2 border-b-2 transition-all whitespace-nowrap ${
               activeTab === 'html'
                 ? 'border-amber-500 text-amber-700'
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
             <FileCode className="w-4 h-4" />
-            <span>Код страницы (HTML / window.context)</span>
-            <span className="px-1.5 py-0.2 rounded-md bg-amber-100 text-amber-800 text-[10px]">Основной</span>
+            <span><span className="sm:hidden">Код страницы</span><span className="hidden sm:inline">Код страницы (HTML / window.context)</span></span>
+            <span className="hidden px-1.5 py-0.2 rounded-md bg-amber-100 text-amber-800 text-[10px] sm:inline">Основной</span>
           </button>
           <button
             onClick={() => setActiveTab('link')}
-            className={`pb-3 flex items-center gap-2 border-b-2 transition-all whitespace-nowrap ${
+            className={`shrink-0 pb-3 flex items-center gap-2 border-b-2 transition-all whitespace-nowrap ${
               activeTab === 'link'
                 ? 'border-amber-500 text-amber-700'
                 : 'border-transparent text-slate-500 hover:text-slate-800'
@@ -394,29 +397,29 @@ export const ImportProductModal: React.FC<ImportProductModalProps> = ({
           </button>
           <button
             onClick={() => setActiveTab('json')}
-            className={`pb-3 flex items-center gap-2 border-b-2 transition-all whitespace-nowrap ${
+            className={`shrink-0 pb-3 flex items-center gap-2 border-b-2 transition-all whitespace-nowrap ${
               activeTab === 'json'
                 ? 'border-amber-500 text-amber-700'
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
             <Clipboard className="w-4 h-4" />
-            <span>JSON из расширения</span>
+            <span><span className="sm:hidden">JSON</span><span className="hidden sm:inline">JSON из расширения</span></span>
           </button>
           <button
             onClick={() => setActiveTab('mobile')}
-            className={`pb-3 flex items-center gap-2 border-b-2 transition-all whitespace-nowrap ${
+            className={`shrink-0 pb-3 flex items-center gap-2 border-b-2 transition-all whitespace-nowrap ${
               activeTab === 'mobile'
                 ? 'border-amber-500 text-amber-700'
                 : 'border-transparent text-slate-500 hover:text-slate-800'
             }`}
           >
             <Zap className="w-4 h-4" />
-            <span>Быстрый импорт с телефона</span>
+            <span><span className="sm:hidden">Мини-браузер</span><span className="hidden sm:inline">Мини-браузер 1688</span></span>
           </button>
         </div>
 
-        <div className="p-4 sm:p-5 overflow-y-auto space-y-3 text-xs flex-1">
+        <div className="flex-1 space-y-3 overflow-y-auto overscroll-contain p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] text-xs sm:p-5">
           {/* Сообщения об ошибках / успехе */}
           {errorMsg && (
             <div className="p-3.5 bg-red-50 border border-red-200 rounded-2xl text-red-700 flex items-start gap-2.5">
@@ -434,20 +437,33 @@ export const ImportProductModal: React.FC<ImportProductModalProps> = ({
 
           {activeTab === 'mobile' && (
             <div className="space-y-4">
+              {inApp ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    window.MSavdoApp?.openMarket();
+                    onClose();
+                  }}
+                  className="flex min-h-16 w-full items-center justify-center gap-2 rounded-2xl bg-amber-400 px-5 py-4 text-base font-extrabold text-black shadow-sm transition-colors hover:bg-amber-500"
+                >
+                  <Zap className="h-5 w-5" />
+                  Открыть мини-браузер 1688
+                </button>
+              ) : (
+                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 leading-relaxed text-slate-700">
+                  Мини-браузер 1688 работает в приложении <b>M.Savdo Admin</b> для Android. Установите APK, войдите в админку через Telegram — и здесь появится кнопка «Открыть мини-браузер 1688». В обычном браузере 1688 нельзя встроить в окно сайта: 1688 запрещает показ своих страниц внутри чужих сайтов и не сохраняет там вход.
+                </div>
+              )}
               <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4">
-                <h3 className="text-sm font-extrabold text-slate-900">Импорт с телефона в один клик</h3>
-                <p className="mt-2 leading-relaxed text-slate-700">
-                  В приложении M.Savdo Admin войдите в админку через Telegram, затем нажмите «Открыть 1688». Войдите в свой аккаунт 1688 один раз — WebView сохранит сессию.
-                </p>
+                <h3 className="text-sm font-extrabold text-slate-900">Как импортировать быстро</h3>
                 <ol className="mt-3 list-decimal space-y-1.5 pl-5 text-slate-700">
-                  <li>Откройте карточку товара на 1688.</li>
-                  <li>Нажмите плавающую кнопку «Добавить в M.Savdo».</li>
-                  <li>Товар сохранится скрытым черновиком с фотографиями, вариантами и характеристиками.</li>
-                  <li>В админке проверьте черновик и опубликуйте его вручную.</li>
+                  <li>Окно 1688 открывается поверх админки. Двигайте его за шапку, тяните за уголок ◢ или выберите размер кнопкой ⤢: весь экран, половина, 9:16, 1:1, 16:9 и другие.</li>
+                  <li>Войдите в аккаунт 1688 один раз — приложение запомнит вход.</li>
+                  <li>Кнопка RU переводит 1688 на русский (Google Переводчик).</li>
+                  <li>Откройте карточку товара и нажмите «＋ Импорт в M.Savdo» — товар сразу сохранится скрытым черновиком, можно открывать следующий.</li>
+                  <li>Много ссылок сразу: меню ⋯ → «Очередь ссылок».</li>
+                  <li>Проверьте черновики в админке и опубликуйте вручную.</li>
                 </ol>
-              </div>
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-slate-600 leading-relaxed">
-                Встроенный браузер надёжнее iframe: 1688 может запрещать встраивание страницы. Если приложение ещё не установлено, используйте вкладку «По ссылке 1688» или расширение Chrome.
               </div>
             </div>
           )}
@@ -505,8 +521,8 @@ export const ImportProductModal: React.FC<ImportProductModalProps> = ({
 
               {/* Поле для вставки HTML-кода */}
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="font-bold text-slate-900 flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="font-bold text-slate-900 flex flex-wrap items-center gap-1.5">
                     <span>Исходный HTML-код страницы или структура window.context:</span>
                     <span className="text-slate-400 font-normal">({htmlCode.length} символов)</span>
                   </label>
@@ -583,7 +599,11 @@ export const ImportProductModal: React.FC<ImportProductModalProps> = ({
                     Оригинальная ссылка (для сохранения):
                   </label>
                   <input
-                    type="text"
+                    type="url"
+                    inputMode="url"
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    spellCheck={false}
                     value={productLink}
                     onChange={(e) => setProductLink(e.target.value)}
                     placeholder="https://detail.1688.com/offer/..."
@@ -596,6 +616,7 @@ export const ImportProductModal: React.FC<ImportProductModalProps> = ({
                   </label>
                   <input
                     type="number"
+                    inputMode="decimal"
                     step="0.05"
                     value={weightKg}
                     onChange={(e) => setWeightKg(e.target.value)}
@@ -605,8 +626,8 @@ export const ImportProductModal: React.FC<ImportProductModalProps> = ({
               </div>
 
               {/* Кнопки запуска анализа */}
-              <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-1">
-                <label className="flex items-center gap-2 cursor-pointer select-none">
+              <div className="sticky -bottom-4 z-10 -mx-4 flex flex-col items-stretch justify-between gap-2 border-t border-slate-200 bg-white px-4 py-2 sm:static sm:mx-0 sm:flex-row sm:items-center sm:gap-3 sm:border-0 sm:p-0 sm:pt-1">
+                <label className="flex min-h-11 items-center gap-2 cursor-pointer select-none sm:min-h-0">
                   <input
                     type="checkbox"
                     checked={autoSave}
@@ -728,9 +749,14 @@ export const ImportProductModal: React.FC<ImportProductModalProps> = ({
                 <label className="block font-bold text-slate-700 mb-1.5">
                   Ссылка на страницу товара
                 </label>
-                <div className="flex gap-2">
+                <div className="flex flex-col gap-2 sm:flex-row">
                   <input
-                    type="text"
+                    type="url"
+                    inputMode="url"
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    enterKeyHint="go"
                     value={productLink}
                     onChange={(e) => setProductLink(e.target.value)}
                     placeholder="https://detail.1688.com/offer/798257023213.html"
@@ -739,7 +765,7 @@ export const ImportProductModal: React.FC<ImportProductModalProps> = ({
                   <button
                     onClick={handleOpenMarketplacePage}
                     disabled={isLoading || !productLink}
-                    className="px-4 py-2.5 bg-amber-400 hover:bg-amber-500 text-black font-bold rounded-xl transition-colors disabled:opacity-50 flex items-center gap-1.5"
+                    className="justify-center px-4 py-2.5 bg-amber-400 hover:bg-amber-500 text-black font-bold rounded-xl transition-colors disabled:opacity-50 flex items-center gap-1.5"
                   >
                     <span>Открыть для импорта</span>
                     <ArrowRight className="w-3.5 h-3.5" />
