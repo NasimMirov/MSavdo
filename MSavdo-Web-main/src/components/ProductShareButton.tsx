@@ -3,6 +3,7 @@ import { Check, Copy, MessageCircle, Share2 } from 'lucide-react';
 import { Product } from '../types';
 import { copyProductLink, getProductUrl, shareProduct } from '../utils/productSharing';
 import { useI18n } from '../i18n';
+import { useBackButtonClose } from '../utils/historyLayers';
 
 interface ProductShareButtonProps {
   product: Product;
@@ -21,6 +22,7 @@ export const ProductShareButton: React.FC<ProductShareButtonProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const { t } = useI18n();
+  useBackButtonClose(isOpen, () => setIsOpen(false));
 
   useEffect(() => {
     if (!isOpen) return;

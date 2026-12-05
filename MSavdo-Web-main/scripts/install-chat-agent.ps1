@@ -69,7 +69,7 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
   -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -RestartCount 99 -RestartInterval (New-TimeSpan -Minutes 1)
 $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($atLogon, $watchdog) -Settings $settings -Principal $principal `
-  -Description 'M.Savdo: локальный ИИ отвечает покупателям в чате сайта и обучается раз в день.' -Force | Out-Null
+  -Description 'M.Savdo: локальный ИИ отвечает покупателям в чате сайта и постоянно обучается, пока нет клиентов.' -Force | Out-Null
 Write-Host "Автозапуск установлен: задача «$taskName»."
 
 # Old startup-folder shortcut (the previous manual way) would start a second copy: remove it.

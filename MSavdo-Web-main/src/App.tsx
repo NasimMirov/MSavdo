@@ -12,6 +12,7 @@ import HeaderLeaves from './components/HeaderLeaves';
 import { apiFetch, apiUrl } from './api';
 import { useI18n } from './i18n';
 import { useModalA11y } from './hooks/useModalA11y';
+import { dropHistoryEntry, pushHistoryEntry, useBackButtonClose } from './utils/historyLayers';
 import { addCartItem, mergeCartItems, MAX_CART_QUANTITY } from './utils/cart';
 import { readInitialCatalogCache, writeInitialCatalogCache } from './utils/catalogCache';
 import { shuffleVideoItems } from './utils/videoShuffle';
@@ -466,6 +467,15 @@ export default function App() {
   const [chatProductId, setChatProductId] = useState<number | undefined>(undefined);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const closeSettings = useCallback(() => setIsSettingsOpen(false), []);
+  useBackButtonClose(isSettingsOpen, closeSettings);
+  // FAQ, rules, privacy and the admin opened from the shop: the phone's Back returns to the catalog.
+  const isMobileAdminApp = typeof document !== 'undefined' && document.body.classList.contains('mobile-admin-app');
+  const legalPathOpen = Boolean(LEGAL_PAGE_PATHS[window.location.pathname.replace(/\/+$/, '')]);
+  useBackButtonClose(
+    currentView === 'faq' || currentView === 'rules' || currentView === 'privacy' || (currentView === 'admin' && !isMobileAdminApp),
+    closeLegalPage,
+    { baseHref: legalPathOpen ? `/${window.location.search}${window.location.hash}` : undefined },
+  );
 
   // Глобальная система всплывающих уведомлений (Toasts)
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -525,6 +535,7 @@ export default function App() {
   const [isCategoryBrowserOpen, setIsCategoryBrowserOpen] = useState(false);
   useModalA11y(isCategoryBrowserOpen, () => setIsCategoryBrowserOpen(false));
   const [isCategoriesOpen, setIsCategoriesOpen] = useState(false);
+  useBackButtonClose(isCategoriesOpen, () => setIsCategoriesOpen(false));
   const [deliveryCounts, setDeliveryCounts] = useState<{ all: number; order: number; stock: number } | null>(
     () => initialCatalogCache?.delivery_counts ?? null,
   );
@@ -597,6 +608,7 @@ export default function App() {
     setIsChatOpen(true);
   };
   const closeChat = useCallback(() => setIsChatOpen(false), []);
+  useBackButtonClose(isChatOpen, closeChat);
 
   const openVideoFeed = (productId?: number) => {
     const currentState = window.history.state && typeof window.history.state === 'object' ? { ...window.history.state } : {};
@@ -606,7 +618,7 @@ export default function App() {
     setSelectedProduct(null);
     setVideoFeedProductId(productId);
     if (currentView !== 'video') {
-      window.history.pushState({ ...currentState, msavdoVideoFeed: true }, '', window.location.href);
+      pushHistoryEntry({ ...currentState, msavdoVideoFeed: true });
       videoHistoryEntry.current = true;
     }
     setCurrentView('video');
@@ -614,7 +626,7 @@ export default function App() {
 
   const closeVideoFeed = () => {
     if (videoHistoryEntry.current && window.history.state?.msavdoVideoFeed) {
-      window.history.back();
+      dropHistoryEntry();
       return;
     }
     setCurrentView('catalog');
@@ -648,6 +660,7 @@ export default function App() {
     setIsSearchFocused(false);
     searchInputRef.current?.blur();
   };
+  useBackButtonClose(isSearchFocused, closeSearchDropdown);
 
   const applySearch = (query: string) => {
     setSearchQuery(query);
@@ -697,25 +710,23 @@ export default function App() {
     if (!isProductModalOpen) return;
 
     const currentState = window.history.state;
-    window.history.pushState(
-      { ...(typeof currentState === 'object' && currentState !== null ? currentState : {}), msavdoProductModal: true },
-      '',
-      window.location.href,
-    );
+    pushHistoryEntry({ ...(typeof currentState === 'object' && currentState !== null ? currentState : {}), msavdoProductModal: true });
     const closeOnBack = (event: PopStateEvent) => {
       if (!event.state?.msavdoProductModal) setSelectedProduct(null);
     };
     window.addEventListener('popstate', closeOnBack);
     return () => {
       window.removeEventListener('popstate', closeOnBack);
+      // Closed by a button: its history entry goes. The flags are cleared first, so a window opened in the same
+      // click (the cart from the product) that reuses this entry does not look like the product to the Back button.
       const currentHistoryState = window.history.state;
-      if (currentHistoryState?.msavdoPhotoZoom) {
+      if (currentHistoryState?.msavdoProductModal) {
         const nextHistoryState = { ...currentHistoryState };
         delete nextHistoryState.msavdoPhotoZoom;
         delete nextHistoryState.msavdoProductModal;
         window.history.replaceState(nextHistoryState, '', window.location.href);
+        dropHistoryEntry();
       }
-      if (window.history.state?.msavdoProductModal) window.history.back();
     };
   }, [isProductModalOpen]);
 
@@ -1204,6 +1215,7 @@ export default function App() {
         <span className="absolute -bottom-1.5 left-1/2 h-3 w-3 -translate-x-1/2 rotate-45 border-b border-r border-emerald-100 bg-white" />
       </div>
     ) : null;
+  useBackButtonClose(Boolean(whatsAppHelpPopup), closeWhatsAppHelp);
 
   const isLegalView = currentView === 'rules' || currentView === 'privacy';
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // M.Savdo chat agent: answers customers in the site chat with the local AI (Ollama) on this computer,
-// and once a day, while no customer waits, trains the shop's knowledge base (see src/utils/chatLearning.ts).
+// and, whenever no customer waits, keeps training the shop's knowledge base (chats, products, internet articles) (see src/utils/chatLearning.ts).
 // It polls the shop server, so the computer needs no open port.
 // While it runs, customers see "ИИ-помощник онлайн"; when it stops, the chat waits for the admin.
 //
@@ -66,7 +66,7 @@ let token = '';
 let ollamaReady = false;
 let ollamaCheckedAt = 0;
 let ollamaStartedAt = 0;
-let learnCheckedAt = 0;
+let learnNextAt = 0;
 let stopping = false;
 
 function findOllama() {
@@ -161,11 +161,12 @@ async function answerCustomer(task) {
   }
 }
 
-/** One daily-learning task, only when no customer waits. Returns true if there was one (check again soon). */
+/** One learning lesson, only when no customer waits. Returns true if there was one (check again soon). */
 async function learnOnce() {
-  if (Date.now() - learnCheckedAt < LEARN_CHECK_MS) return false;
+  if (Date.now() < learnNextAt) return false;
   const task = await callServer('/api/chat-agent/learn/claim', { model });
-  if (task.idle) { learnCheckedAt = Date.now(); return false; }
+  // The server says when the next lesson is due (a short pause between lessons); older servers say nothing.
+  if (task.idle) { learnNextAt = Date.now() + (Number(task.retry_in) > 0 ? Number(task.retry_in) : LEARN_CHECK_MS); return false; }
   log(`Обучение: ${task.label}…`);
   let items = [];
   let failure;
@@ -176,7 +177,7 @@ async function learnOnce() {
     failure = String(error.message || error).slice(0, 200);
   }
   const result = await callServer('/api/chat-agent/learn/submit', failure ? { task_id: task.task_id, error: failure } : { task_id: task.task_id, items });
-  log(failure ? `Обучение: ошибка — ${failure}` : `Обучение: добавлено ${result.added} ответов (${result.done}/${result.of} за сегодня).`);
+  log(failure ? `Обучение: ошибка — ${failure}` : `Обучение: добавлено ${result.added} ответов (уроков сегодня: ${result.done}).`);
   return true;
 }
 

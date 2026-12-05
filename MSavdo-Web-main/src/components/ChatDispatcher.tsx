@@ -9,7 +9,10 @@ type ChatSummary = {
 };
 type ChatMessage = { id: number; role: 'customer' | 'ai' | 'admin'; text: string; created_at: number };
 type AgentStatus = { online: boolean; last_seen: number | null; model: string };
-type LearningStatus = { last_at: number | null; done_today: number; of: number; added_today: number; total_auto: number };
+type LearningStatus = {
+  last_at: number | null; done_today: number; of: number; added_today: number; total_auto: number;
+  lessons_today?: Record<string, number>; learned_by_source?: Record<string, number>;
+};
 type ChatSettings = { ai_enabled: boolean; instructions: string; agent_token: string; agent_token_from_env: boolean; agent: AgentStatus; server_url: string; learning?: LearningStatus };
 type KnowledgeItem = { id: number; question: string; answer: string; source: string; uses: number; updated_at: number };
 
@@ -37,6 +40,7 @@ function chatName(chat: Pick<ChatSummary, 'id' | 'name' | 'phone'>): string {
 const SOURCE_LABELS: Record<string, string> = {
   admin_reply: 'ответ менеджера', approved_ai: 'одобренный ответ ИИ', manual: 'добавлено вручную',
   auto_chats: 'ИИ выучил из чатов', auto_skill: 'ИИ выучил сам (обучение)',
+  auto_product: 'ИИ изучил товар', auto_web: 'ИИ узнал из интернета',
 };
 
 /**
@@ -142,7 +146,8 @@ function SettingsPanel({ onClose, onChanged }: { onClose: () => void; onChanged:
       </p>
       <p className="mt-1 text-xs text-slate-500">{settings.agent.last_seen ? `Последний раз на связи: ${timeLabel(settings.agent.last_seen)}` : 'Агент ещё ни разу не подключался.'}</p>
       {settings.learning && <p className="mt-1 text-xs text-slate-500">
-        Обучение сегодня: {settings.learning.done_today}/{settings.learning.of} уроков, +{settings.learning.added_today} ответов · всего выучено сам: {settings.learning.total_auto}
+        Обучение сегодня: {settings.learning.done_today} уроков, +{settings.learning.added_today} ответов · всего выучено сам: {settings.learning.total_auto}
+        {settings.learning.learned_by_source ? ` (чаты ${settings.learning.learned_by_source.auto_chats || 0}, товары ${settings.learning.learned_by_source.auto_product || 0}, интернет ${settings.learning.learned_by_source.auto_web || 0}, навыки ${settings.learning.learned_by_source.auto_skill || 0})` : ''}
         {settings.learning.last_at ? ` · последний урок ${timeLabel(settings.learning.last_at)}` : ''}
       </p>}
     </div>
@@ -162,7 +167,7 @@ function SettingsPanel({ onClose, onChanged }: { onClose: () => void; onChanged:
       <ol className="list-decimal space-y-1 pl-5 text-xs leading-relaxed">
         <li>Один раз установите Ollama и модель: ollama pull {LOCAL_AI_MODEL}.</li>
         <li>Нажмите «Скопировать ключ» ниже и запустите scripts\install-chat-agent.cmd в папке проекта.</li>
-        <li>Готово: при каждом включении ноутбука агент сам запускается (вместе с Ollama), отвечает покупателям и раз в день обучается. Журнал — scripts\chat-agent.log.</li>
+        <li>Готово: при каждом включении ноутбука агент сам запускается (вместе с Ollama), отвечает покупателям и без перерыва обучается, пока нет покупателей (чаты, товары, статьи из интернета). Журнал — scripts\chat-agent.log.</li>
       </ol>
       <div className="flex items-start gap-2">
         <code className="min-w-0 flex-1 break-all rounded-lg bg-white px-2.5 py-2 font-mono text-[11px] text-slate-800 ring-1 ring-amber-200">{command}</code>

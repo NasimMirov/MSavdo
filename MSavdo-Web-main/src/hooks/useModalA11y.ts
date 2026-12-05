@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { useBackButtonClose } from '../utils/historyLayers';
 
 // Several modals can be open at once (product → photo zoom, product → cart),
 // so the page scroll is restored only when the last one closes.
@@ -28,12 +29,17 @@ function unlockPageScroll() {
 
 /**
  * Shared modal behaviour: locks page scroll behind the modal, closes it on Escape
- * and returns keyboard focus to whatever was focused before it opened.
+ * returns keyboard focus to whatever was focused before it opened, and closes it on the phone's Back button.
  */
-export function useModalA11y(active: boolean, onClose: () => void, options: { closeOnEscape?: boolean } = {}) {
-  const { closeOnEscape = true } = options;
+export function useModalA11y(
+  active: boolean,
+  onClose: () => void,
+  options: { closeOnEscape?: boolean; closeOnBack?: boolean } = {},
+) {
+  const { closeOnEscape = true, closeOnBack = true } = options;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  useBackButtonClose(active && closeOnBack, onClose);
 
   useEffect(() => {
     if (!active) return;

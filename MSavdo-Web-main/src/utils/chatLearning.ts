@@ -1,6 +1,7 @@
-// Daily self-training of the chat AI: once a day, while no customer waits, the local AI (Ollama on the owner's laptop)
-// turns the shop's real chats and a rotating set of customer-service topics into question/answer pairs for the
-// knowledge base (`chat_knowledge`). Pure functions: the server builds tasks and checks results with them.
+// Continuous self-training of the chat AI: whenever no customer waits, the local AI (Ollama on the owner's laptop)
+// turns the shop's real chats, the catalog's products, reference articles from the internet (Wikipedia) and a rotating
+// set of customer-service topics into question/answer pairs for the knowledge base (`chat_knowledge`).
+// Pure functions: the server builds tasks and checks results with them.
 
 import type { OllamaMessage } from './chatAssistant';
 
@@ -13,9 +14,29 @@ export const SHOP_FACTS = [
   'Заказать можно на сайте (корзина → оформить заказ) или написав менеджеру в WhatsApp.',
 ];
 
-/** Learning tasks per day: the first mines new chats (when there are any), the rest train one topic each. */
-export const CHAT_LEARN_TASKS_PER_DAY = 6;
+/**
+ * Learning runs all day whenever no customer waits: new chats first, then lessons in rotation —
+ * one product of the catalog, one reference article from the internet (Wikipedia), one customer-service skill.
+ * A short pause between lessons keeps the laptop cool and free; the daily cap only stops a runaway loop.
+ */
+export const CHAT_LEARN_TASKS_PER_DAY = 240;
+export const CHAT_LEARN_GAP_MS = 90_000;
 export const CHAT_LEARN_MAX_ITEMS = 8;
+export type ChatLearnKind = 'chats' | 'skill' | 'product' | 'web';
+export const CHAT_LEARN_ROTATION: Array<Exclude<ChatLearnKind, 'chats'>> = ['product', 'web', 'skill'];
+
+/** General buyer knowledge looked up on the internet in rotation, together with the catalog's own sections. */
+export const CHAT_WEB_TOPICS = [
+  'Размер одежды', 'Размер обуви', 'Хлопок', 'Полиэстер', 'Натуральная кожа', 'Искусственная кожа', 'Нержавеющая сталь',
+  'Литий-ионный аккумулятор', 'Bluetooth', 'Беспроводные наушники', 'Смартфон', 'Умные часы', 'Внешний аккумулятор',
+  'USB Type-C', 'Wi-Fi', 'Светодиодная лампа', 'Пылесос', 'Мультиварка', 'Блендер', 'Электрический чайник',
+  'Детское автокресло', 'Игрушка', 'Рюкзак', 'Солнцезащитные очки', 'Парфюмерия', 'Косметика', 'Шерсть', 'Шёлк',
+  'Посуда', 'Антипригарное покрытие', 'Видеорегистратор', 'Камера видеонаблюдения', 'Ноутбук', 'Компьютерная мышь',
+  'Клавиатура', 'Монитор', 'Принтер', 'Велосипед', 'Самокат', 'Палатка', 'Навруз', 'Таджикская свадьба',
+];
+
+/** Prices change, so product lessons must not teach them. */
+const PRICE_WORDS = /(сомони|смн|tjs|\bсом\b|\$|доллар|юан|рубл)/i;
 
 /** Customer-service skills, trained one per task in rotation (about a week per round). */
 export const CHAT_LEARN_TOPICS = [
@@ -104,8 +125,43 @@ export function buildChatsLearnPrompt(transcripts: ChatLearnTranscript[], instru
   ];
 }
 
+export type ChatLearnProduct = {
+  id: number; title: string; category: string; inStock: boolean; description: string; specs: string[]; colors: string[]; sizes: string[];
+};
+
+/** Prompt that turns one catalog product into the questions customers ask about it, answered from its own data. */
+export function buildProductLearnPrompt(product: ChatLearnProduct, siteUrl: string, instructions = ''): OllamaMessage[] {
+  const data = [
+    `Товар: ${product.title.slice(0, 200)}`,
+    product.category ? `Раздел: ${product.category}` : '',
+    `Наличие: ${product.inStock ? 'в наличии на складе в Душанбе' : 'под заказ из Китая'}`,
+    product.colors.length ? `Цвета: ${product.colors.slice(0, 15).join(', ')}` : '',
+    product.sizes.length ? `Размеры/варианты: ${product.sizes.slice(0, 20).join(', ')}` : '',
+    product.specs.length ? `Характеристики:\n- ${product.specs.slice(0, 15).join('\n- ')}` : '',
+    product.description ? `Описание: ${product.description.slice(0, 2500)}` : '',
+    `Ссылка: ${siteUrl}/?product=${product.id}`,
+  ].filter(Boolean).join('\n');
+  return [
+    { role: 'system', content: `Ты — опытный менеджер интернет-магазина M.Savdo (Таджикистан) и готовишь консультанта к вопросам о товаре.\n${RULES.join('\n')}\nО товаре бери только данные ниже. Цены не упоминай совсем (они меняются). В каждом вопросе называй товар коротко (2–4 слова), чтобы вопрос был понятен без контекста. В ответ можно добавить ссылку на товар.\n\n${factsBlock(instructions)}` },
+    { role: 'user', content: `${data}\n\nНапиши ${CHAT_LEARN_MAX_ITEMS - 2} вопросов, которые клиенты реально задают про этот товар (часть на русском, часть на таджикском): характеристики, цвета, размеры, для кого подходит, наличие и срок, как заказать — и точный ответ магазина на каждый.` },
+  ];
+}
+
+/** Prompt that turns a reference article from the internet into buyer advice the consultant can give. */
+export function buildWebLearnPrompt(topic: string, article: { title: string; text: string; url: string }, instructions = ''): OllamaMessage[] {
+  return [
+    { role: 'system', content: `Ты — эксперт-консультант интернет-магазина M.Savdo (Таджикистан) и учишь консультанта полезным знаниям для покупателей.\n${RULES.join('\n')}\nЗнания о самих вещах (как выбрать, материалы, размеры, уход, отличия, безопасность) бери только из справочной статьи ниже. Условия магазина (доставка, цены, наличие) — только из фактов магазина. Цены не упоминай.\n\n${factsBlock(instructions)}` },
+    { role: 'user', content: `Тема: ${topic}\nСправочная статья «${article.title}» (${article.url}):\n${article.text.slice(0, 6000)}\n\nСоставь ${CHAT_LEARN_MAX_ITEMS - 2} полезных вопросов покупателя на эту тему (часть на русском, часть на таджикском) и короткий понятный ответ-совет консультанта на каждый.` },
+  ];
+}
+
 const CJK = /[㐀-鿿豈-﫿]/g;
 const CARD_OR_PHONE = /\d[\d\s-]{8,}\d/;
+
+/** Product and web lessons: like parseLearnedItems, minus answers that state a price. */
+export function parseLessonItems(value: unknown): Array<{ question: string; answer: string }> {
+  return parseLearnedItems(value).filter((item) => !PRICE_WORDS.test(item.answer));
+}
 
 /** Validates what the model returned: at most CHAT_LEARN_MAX_ITEMS clean, distinct, non-empty pairs. */
 export function parseLearnedItems(value: unknown): Array<{ question: string; answer: string }> {
@@ -138,4 +194,14 @@ export function parseLearnedItems(value: unknown): Array<{ question: string; ans
 /** Calendar day in Dushanbe (UTC+5): the learning quota resets at local midnight. */
 export function dushanbeDay(now = Date.now()): string {
   return new Date(now + 5 * 60 * 60_000).toISOString().slice(0, 10);
+}
+
+/** A Wikipedia plain-text extract without the reference tail (see also, notes, literature, links), cut to size. */
+export function trimWikiExtract(text: string, max = 6000): string {
+  const tail = text.search(/\n==+\s*(См\. также|Примечания|Литература|Ссылки|Источники|See also|References|External links)\s*==+/i);
+  return (tail > 0 ? text.slice(0, tail) : text)
+    .replace(/^==+\s*(.+?)\s*==+$/gm, '\n$1:')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+    .slice(0, max);
 }

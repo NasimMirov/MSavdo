@@ -62,6 +62,7 @@ import { checkLocalAi, proofreadDescriptionLocally, rankCategoriesLocally, sugge
 import { resolveManufacturer } from '../utils/manufacturer';
 import { categoryRotationKey, mergeCategoryOptions, nextCategoryOption, similarCategoryOptions, toCategoryOption, type CategoryOption, type CategoryRotation } from '../utils/categoryRotation';
 import { countProofreadSegments } from '../utils/descriptionProofread';
+import { useBackButtonClose } from '../utils/historyLayers';
 
 interface TelegramLoginResult {
   id_token?: string;
@@ -440,6 +441,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [geminiTestInput, setGeminiTestInput] = useState('2026新款夏季透气飞织运动鞋男鞋情侣款轻便减震跑步鞋 黑色 41 42 43');
   const [geminiResult, setGeminiResult] = useState<any>(null);
   const [isGeminiTesting, setIsGeminiTesting] = useState(false);
+
+  // The phone's Back closes the admin window on top instead of leaving the admin.
+  useBackButtonClose(isMoreMenuOpen, () => setIsMoreMenuOpen(false));
+  useBackButtonClose(Boolean(editingProduct), () => setEditingProduct(null));
+  useBackButtonClose(Boolean(editingOrder), () => setEditingOrder(null));
+  useBackButtonClose(Boolean(categoryEditorProduct), () => setCategoryEditorProduct(null));
+  useBackButtonClose(Boolean(zoomedGalleryImage), () => setZoomedGalleryImage(null));
+  useBackButtonClose(Boolean(quickPrice), () => setQuickPrice((current) => (current?.saving ? current : null)));
+  useBackButtonClose(isImportModalOpen, () => setIsImportModalOpen(false));
+  useBackButtonClose(isExportModalOpen, () => setIsExportModalOpen(false));
 
   // Восстановление HttpOnly cookie-сессии
   useEffect(() => {

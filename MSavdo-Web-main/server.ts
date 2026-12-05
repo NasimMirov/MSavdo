@@ -38,8 +38,12 @@ import { isWatermarkedUpload, productImageToken, renderProductWatermark, saveWat
 import { shouldSeedDemoProducts } from './src/utils/demoSeed.js';
 import { catalogSearchCondition, catalogSearchTerms, escapeSearchLike } from './src/utils/catalogSearch.js';
 import { SOMON_CATEGORIES } from './src/data/somonCategories.js';
-import { buildChatPrompt, chatTerms, cleanChatReply, rankChatKnowledge, rankChatProducts, type ChatCatalogItem, type ChatHistoryItem, type ChatKnowledgeItem } from './src/utils/chatAssistant.js';
-import { buildChatsLearnPrompt, buildSkillLearnPrompt, CHAT_LEARN_FORMAT, CHAT_LEARN_TASKS_PER_DAY, chatLearnTopic, dushanbeDay, parseLearnedItems, type ChatLearnTranscript } from './src/utils/chatLearning.js';
+import { buildChatPrompt, chatTerms, cleanChatReply, cleanProductSpecs, rankChatFaq, rankChatKnowledge, rankChatProducts, type ChatCatalogItem, type ChatHistoryItem, type ChatKnowledgeItem } from './src/utils/chatAssistant.js';
+import {
+  buildChatsLearnPrompt, buildProductLearnPrompt, buildSkillLearnPrompt, buildWebLearnPrompt, CHAT_LEARN_FORMAT, CHAT_LEARN_GAP_MS,
+  CHAT_LEARN_ROTATION, CHAT_LEARN_TASKS_PER_DAY, CHAT_WEB_TOPICS, chatLearnTopic, dushanbeDay, parseLearnedItems, parseLessonItems,
+  trimWikiExtract, type ChatLearnKind, type ChatLearnTranscript,
+} from './src/utils/chatLearning.js';
 import { SOMON_REQUIRED_ATTRIBUTES } from './src/data/somonRequiredAttributes.js';
 import { getSomonRequiredSlugs, getSomonRubricFeatures, resolveSomonAttributeValues } from './src/utils/somonAttributes.js';
 
@@ -2791,6 +2795,10 @@ const CHAT_AGENT_ONLINE_MS = 45_000;
 const CHAT_AI_CLAIM_MS = 150_000;
 const CHAT_AI_MAX_AGE_MS = 12 * 60 * 60_000;
 const CHAT_AI_DEBOUNCE_MS = 1500;
+// One context size for answers and lessons, so Ollama never reloads the model between them.
+const CHAT_AI_CONTEXT = 8192;
+const CHAT_AI_ANSWER_OPTIONS = { temperature: 0.3, num_predict: 600, num_ctx: CHAT_AI_CONTEXT };
+const CHAT_AI_LESSON_OPTIONS = { temperature: 0.4, num_predict: 1800, num_ctx: CHAT_AI_CONTEXT };
 const chatSiteUrl = (process.env.PUBLIC_SITE_URL || 'https://msavdo.shop').replace(/\/+$/, '');
 let chatAgentSeenAt = 0;
 let chatAgentModel = '';
@@ -2820,21 +2828,53 @@ function chatAgentOnline(): boolean {
   return Date.now() - chatAgentSeenAt < CHAT_AGENT_ONLINE_MS;
 }
 
+/** Product description as plain text for the AI (imported descriptions may hold HTML). */
+function chatPlainText(value: string | null | undefined): string {
+  return String(value || '')
+    .replace(/<(br|\/p|\/div|\/li|\/h\d)[^>]*>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+    .replace(/https?:\/\/\S+/g, '')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\s*\n\s*/g, '\n')
+    .trim();
+}
+
+/** Site FAQ and rules for the AI, only when the owner wrote them (the built-in defaults are placeholders). */
+function chatSiteKnowledge(): { faq: Array<{ question: string; answer: string }>; rules: string } {
+  if (!getSetting('site_content', '')) return { faq: [], rules: '' };
+  const content = readSiteContent();
+  return { faq: content.faq, rules: content.rules.body };
+}
+
 function chatCatalog(): { items: ChatCatalogItem[]; categories: string[] } {
   if (chatCatalogCache && Date.now() - chatCatalogCache.at < 5 * 60_000) return chatCatalogCache;
   const rows = db.prepare(`
-    SELECT p.id, p.title, p.delivery_type, COALESCE(c.name, '') AS category,
+    SELECT p.id, p.title, p.delivery_type, COALESCE(c.name, '') AS category, p.description, p.specifications, p.brand,
            COALESCE(MIN(CASE WHEN v.price_tjs > 0 THEN v.price_tjs END), 0) AS min_price,
-           COALESCE(MAX(CASE WHEN v.price_tjs > 0 THEN v.price_tjs END), 0) AS max_price
+           COALESCE(MAX(CASE WHEN v.price_tjs > 0 THEN v.price_tjs END), 0) AS max_price,
+           GROUP_CONCAT(DISTINCT NULLIF(TRIM(v.color), '')) AS colors,
+           GROUP_CONCAT(DISTINCT NULLIF(TRIM(v.size), '')) AS sizes,
+           MAX(v.weight_kg) AS weight_kg
     FROM products p
     LEFT JOIN categories c ON c.id = p.category_id
     LEFT JOIN product_variants v ON v.product_id = p.id
     WHERE p.status = 'active'
     GROUP BY p.id
-  `).all() as Array<{ id: number; title: string; delivery_type: string | null; category: string; min_price: number; max_price: number }>;
-  const items = rows.map((row) => ({
+  `).all() as Array<{
+    id: number; title: string; delivery_type: string | null; category: string; description: string | null; specifications: string | null;
+    brand: string | null; min_price: number; max_price: number; colors: string | null; sizes: string | null; weight_kg: number | null;
+  }>;
+  const list = (value: string | null) => (value ? [...new Set(value.split(',').map((item) => item.trim()).filter((item) => item && item.length <= 60))].slice(0, 20) : []);
+  const items = rows.map((row): ChatCatalogItem => ({
     id: row.id, title: row.title || '', category: row.category || '', minPrice: Number(row.min_price) || 0,
     maxPrice: Number(row.max_price) || 0, inStock: row.delivery_type === 'stock',
+    description: chatPlainText(row.description).slice(0, 2500),
+    specs: cleanProductSpecs(row.specifications, 15),
+    colors: list(row.colors),
+    sizes: list(row.sizes),
+    brand: (row.brand || '').trim().slice(0, 60) || undefined,
+    weightKg: Number(row.weight_kg) > 0 ? Math.round(Number(row.weight_kg) * 100) / 100 : undefined,
   }));
   const categories = (db.prepare("SELECT name FROM categories WHERE parent_id IS NULL ORDER BY name").all() as Array<{ name: string }>).map((row) => row.name).filter(Boolean);
   chatCatalogCache = { at: Date.now(), items, categories };
@@ -2869,7 +2909,8 @@ function pendingCustomerQuestion(conversationId: number, beforeId = Number.MAX_S
   return question.join('\n').slice(0, 1000);
 }
 
-type ChatKnowledgeSource = 'admin_reply' | 'manual' | 'approved_ai' | 'auto_chats' | 'auto_skill';
+type ChatKnowledgeSource = 'admin_reply' | 'manual' | 'approved_ai' | 'auto_chats' | 'auto_skill' | 'auto_product' | 'auto_web';
+const CHAT_KNOWLEDGE_MAX = 6000;
 
 function learnChatAnswer(question: string, answer: string, source: ChatKnowledgeSource): number | null {
   const q = chatText(question, 1000);
@@ -2888,7 +2929,7 @@ function learnChatAnswer(question: string, answer: string, source: ChatKnowledge
   db.prepare(`DELETE FROM chat_knowledge WHERE id IN (
     SELECT id FROM chat_knowledge WHERE source != 'manual'
     ORDER BY CASE WHEN source LIKE 'auto_%' THEN 0 ELSE 1 END, uses ASC, updated_at ASC
-    LIMIT MAX(0, (SELECT COUNT(*) FROM chat_knowledge) - 3000))`).run();
+    LIMIT MAX(0, (SELECT COUNT(*) FROM chat_knowledge) - ${CHAT_KNOWLEDGE_MAX}))`).run();
   return Number(result.lastInsertRowid);
 }
 
@@ -2989,13 +3030,11 @@ app.post('/api/chat-agent/claim', chatAgentLimiter, (req, res) => {
       .filter((row) => row.role === 'customer' || row.role === 'ai' || row.role === 'admin') as ChatHistoryItem[];
     const recentQuestion = history.filter((row) => row.role === 'customer').slice(-3).map((row) => row.text).join(' ');
     const catalog = chatCatalog();
-    let products = rankChatProducts(catalog.items, recentQuestion, 8);
-    if (conversation.product_id) {
-      const viewed = catalog.items.find((item) => item.id === conversation.product_id);
-      if (viewed && !products.some((item) => item.id === viewed.id)) products = [viewed, ...products].slice(0, 8);
-    }
-    const knowledgeRows = db.prepare('SELECT id, question, answer, uses FROM chat_knowledge ORDER BY updated_at DESC LIMIT 3000').all() as ChatKnowledgeItem[];
-    const knowledge = rankChatKnowledge(knowledgeRows, recentQuestion, 4);
+    const products = rankChatProducts(catalog.items, recentQuestion, 8);
+    const viewedProduct = conversation.product_id ? catalog.items.find((item) => item.id === conversation.product_id) || null : null;
+    const knowledgeRows = db.prepare('SELECT id, question, answer, uses FROM chat_knowledge ORDER BY updated_at DESC LIMIT ?').all(CHAT_KNOWLEDGE_MAX) as ChatKnowledgeItem[];
+    const knowledge = rankChatKnowledge(knowledgeRows, viewedProduct ? `${recentQuestion} ${viewedProduct.title}` : recentQuestion, 6);
+    const site = chatSiteKnowledge();
     if (knowledge.length) {
       const bump = db.prepare('UPDATE chat_knowledge SET uses = uses + 1 WHERE id = ?');
       for (const item of knowledge) bump.run(item.id);
@@ -3009,8 +3048,11 @@ app.post('/api/chat-agent/claim', chatAgentLimiter, (req, res) => {
       knowledge,
       history,
       instructions: getSetting('chat_ai_instructions', ''),
+      viewedProduct,
+      faq: rankChatFaq(site.faq, recentQuestion, 3),
+      rules: site.rules,
     });
-    return res.json({ claim_id: claimId, conversation_id: conversation.id, messages, options: { temperature: 0.3, num_predict: 450 } });
+    return res.json({ claim_id: claimId, conversation_id: conversation.id, messages, options: CHAT_AI_ANSWER_OPTIONS });
   } catch (error) {
     console.error('[Chat agent] claim', error);
     return res.status(500).json({ error: 'Не удалось выдать задачу.' });
@@ -3052,15 +3094,30 @@ app.post('/api/chat-agent/reply', chatAgentLimiter, (req, res) => {
 // --- Daily self-training: the agent asks for a learning task whenever no customer waits ---
 type ChatLearnState = {
   day: string; done: number; added: number; topic: number; chats_after: number; last_at: number;
-  pending: { id: string; kind: 'chats' | 'skill'; until: number; max_message_id: number } | null;
+  /** Lesson rotation (product → web → skill), when chats were last mined, skill lessons today. */
+  cycle: number; chats_at: number; skill_today: number;
+  /** Product lessons walk the catalog by id; a new round starts at most every few days. */
+  product_after: number; product_round_at: number;
+  /** Web lessons walk the topics; each round looks at the next search result, so articles differ. */
+  web_index: number; web_round: number; web_round_at: number;
+  by_kind: Partial<Record<ChatLearnKind, number>>;
+  pending: { id: string; kind: ChatLearnKind; until: number; max_message_id: number; product_id?: number; web_index?: number } | null;
 };
 
+const CHAT_LEARN_ROUND_MS = 3 * 24 * 60 * 60_000;
+const CHAT_LEARN_SKILLS_PER_DAY = 30;
+const CHAT_LEARN_CHATS_EVERY_MS = 60 * 60_000;
+
 function chatLearnState(): ChatLearnState {
-  const fresh: ChatLearnState = { day: '', done: 0, added: 0, topic: 0, chats_after: 0, last_at: 0, pending: null };
+  const fresh: ChatLearnState = {
+    day: '', done: 0, added: 0, topic: 0, chats_after: 0, last_at: 0, cycle: 0, chats_at: 0, skill_today: 0,
+    product_after: 0, product_round_at: 0, web_index: 0, web_round: 0, web_round_at: 0, by_kind: {}, pending: null,
+  };
   try {
     const parsed = JSON.parse(getSetting('chat_learn_state', '{}'));
     const state = parsed && typeof parsed === 'object' ? { ...fresh, ...parsed } as ChatLearnState : fresh;
-    if (state.day !== dushanbeDay()) Object.assign(state, { day: dushanbeDay(), done: 0, added: 0, pending: null });
+    if (!state.by_kind || typeof state.by_kind !== 'object') state.by_kind = {};
+    if (state.day !== dushanbeDay()) Object.assign(state, { day: dushanbeDay(), done: 0, added: 0, skill_today: 0, by_kind: {}, pending: null });
     return state;
   } catch {
     return { ...fresh, day: dushanbeDay() };
@@ -3086,32 +3143,124 @@ function chatLearnTranscripts(afterMessageId: number): { transcripts: ChatLearnT
   return { transcripts, maxMessageId };
 }
 
-app.post('/api/chat-agent/learn/claim', chatAgentLimiter, (req, res) => {
+/** The next catalog product for a product lesson, or null while the last round is recent. */
+function nextLearnProduct(state: ChatLearnState, now: number) {
+  const pick = (after: number) => db.prepare(`SELECT id FROM products WHERE status = 'active' AND id > ? ORDER BY id LIMIT 1`).get(after) as { id: number } | undefined;
+  let row = pick(state.product_after);
+  if (!row) {
+    if (now - state.product_round_at < CHAT_LEARN_ROUND_MS) return null;
+    state.product_round_at = now;
+    row = pick(0);
+  }
+  if (!row) return null;
+  return chatCatalog().items.find((item) => item.id === row.id) || null;
+}
+
+/** Topics for web lessons: the catalog's subsections first, then general buyer topics. */
+function chatWebTopics(): string[] {
+  const sections = (db.prepare('SELECT name FROM categories WHERE parent_id IS NOT NULL ORDER BY id').all() as Array<{ name: string }>)
+    .map((row) => (row.name || '').trim()).filter((name) => name && name.length <= 60);
+  return [...new Set([...sections, ...CHAT_WEB_TOPICS])];
+}
+
+/** A reference article from Russian Wikipedia (open licence, free API): the AI's window to knowledge beyond the site. */
+async function fetchLearnArticle(topic: string, offset: number): Promise<{ title: string; text: string; url: string } | null> {
+  const params = new URLSearchParams({
+    action: 'query', format: 'json', formatversion: '2', redirects: '1', generator: 'search', gsrsearch: topic,
+    gsrlimit: '1', gsroffset: String(offset), gsrnamespace: '0', prop: 'extracts', explaintext: '1', exsectionformat: 'wiki',
+  });
+  const response = await fetch(`https://ru.wikipedia.org/w/api.php?${params}`, {
+    headers: { 'User-Agent': 'ShopAssistantLearning/1.0 (reference lookups for a shop chat assistant)', Accept: 'application/json' },
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (!response.ok) return null;
+  const data = await response.json().catch(() => null) as { query?: { pages?: Array<{ title?: string; extract?: string }> } } | null;
+  const page = data?.query?.pages?.[0];
+  const text = trimWikiExtract(String(page?.extract || ''));
+  if (!page?.title || text.length < 400) return null;
+  return { title: page.title, text, url: `https://ru.wikipedia.org/wiki/${encodeURIComponent(page.title.replace(/ /g, '_'))}` };
+}
+
+app.post('/api/chat-agent/learn/claim', chatAgentLimiter, async (req, res) => {
   if (!chatAgentAuthorized(req)) return res.status(401).json({ error: 'Неверный ключ агента.' });
   chatAgentSeenAt = Date.now();
   res.setHeader('Cache-Control', 'no-store');
   try {
-    const state = chatLearnState();
+    let state = chatLearnState();
     const now = Date.now();
-    if (state.done >= CHAT_LEARN_TASKS_PER_DAY || (state.pending && state.pending.until > now)) {
+    const idle = (retryIn: number) => {
       saveChatLearnState(state);
-      return res.json({ idle: true });
-    }
-    const instructions = getSetting('chat_ai_instructions', '');
-    const mined = state.done === 0 ? chatLearnTranscripts(state.chats_after) : { transcripts: [], maxMessageId: state.chats_after };
-    const kind: 'chats' | 'skill' = mined.transcripts.length ? 'chats' : 'skill';
-    const topic = chatLearnTopic(state.topic);
-    const messages = kind === 'chats' ? buildChatsLearnPrompt(mined.transcripts, instructions) : buildSkillLearnPrompt(topic, instructions);
-    state.pending = { id: crypto.randomUUID(), kind, until: now + 10 * 60_000, max_message_id: mined.maxMessageId };
+      return res.json({ idle: true, retry_in: Math.max(30_000, Math.min(retryIn, 60 * 60_000)) });
+    };
+    if (state.done >= CHAT_LEARN_TASKS_PER_DAY) return idle(60 * 60_000);
+    if (state.pending && state.pending.until > now) return idle(state.pending.until - now);
+    if (state.last_at && now - state.last_at < CHAT_LEARN_GAP_MS) return idle(CHAT_LEARN_GAP_MS - (now - state.last_at));
+    // Claim the slot before the internet lookup, so a second request cannot start the same lesson.
+    const taskId = crypto.randomUUID();
+    state.pending = { id: taskId, kind: 'skill', until: now + 60_000, max_message_id: state.chats_after };
     saveChatLearnState(state);
-    return res.json({
-      task_id: state.pending.id,
-      kind,
-      label: kind === 'chats' ? `разбор ${mined.transcripts.length} чатов` : topic,
-      messages,
-      format: CHAT_LEARN_FORMAT,
-      options: { temperature: 0.4, num_predict: 1800 },
-    });
+
+    const instructions = getSetting('chat_ai_instructions', '');
+    let kind: ChatLearnKind | null = null;
+    let label = '';
+    let messages: ReturnType<typeof buildSkillLearnPrompt> = [];
+    const pending: NonNullable<ChatLearnState['pending']> = { id: taskId, kind: 'skill', until: 0, max_message_id: state.chats_after };
+
+    // 1. New manager answers in chats: the shop's own truth comes first (at most hourly, so a busy day still trains).
+    if (now - state.chats_at >= CHAT_LEARN_CHATS_EVERY_MS) {
+      const mined = chatLearnTranscripts(state.chats_after);
+      state.chats_at = now;
+      if (mined.transcripts.length) {
+        kind = 'chats';
+        label = `разбор ${mined.transcripts.length} чатов`;
+        messages = buildChatsLearnPrompt(mined.transcripts, instructions);
+        pending.max_message_id = mined.maxMessageId;
+      } else {
+        state.chats_after = Math.max(state.chats_after, mined.maxMessageId);
+      }
+    }
+    // 2. Then the rotation: a product, an internet article, a customer-service skill.
+    for (let step = 0; !kind && step < CHAT_LEARN_ROTATION.length; step += 1) {
+      const candidate = CHAT_LEARN_ROTATION[(state.cycle + step) % CHAT_LEARN_ROTATION.length];
+      if (candidate === 'product') {
+        const product = nextLearnProduct(state, now);
+        if (!product) continue;
+        kind = 'product';
+        label = `товар «${product.title.slice(0, 60)}»`;
+        pending.product_id = product.id;
+        messages = buildProductLearnPrompt({
+          id: product.id, title: product.title, category: product.category, inStock: product.inStock,
+          description: product.description || '', specs: product.specs || [], colors: product.colors || [], sizes: product.sizes || [],
+        }, chatSiteUrl, instructions);
+      } else if (candidate === 'web') {
+        const topics = chatWebTopics();
+        if (state.web_index >= topics.length) {
+          if (now - state.web_round_at < CHAT_LEARN_ROUND_MS) continue;
+          Object.assign(state, { web_index: 0, web_round: state.web_round + 1, web_round_at: now });
+        }
+        const topic = topics[state.web_index];
+        pending.web_index = state.web_index + 1;
+        const article = topic ? await fetchLearnArticle(topic, state.web_round % 3).catch(() => null) : null;
+        if (!article) { state.web_index += 1; continue; }
+        kind = 'web';
+        label = `интернет: ${article.title}`;
+        messages = buildWebLearnPrompt(topic, article, instructions);
+      } else {
+        if (state.skill_today >= CHAT_LEARN_SKILLS_PER_DAY) continue;
+        kind = 'skill';
+        label = chatLearnTopic(state.topic);
+        messages = buildSkillLearnPrompt(label, instructions);
+      }
+    }
+    // Another request may have touched the state during the lookup: continue from the stored one.
+    const stored = chatLearnState();
+    if (stored.pending?.id !== taskId) return res.json({ idle: true, retry_in: 60_000 });
+    state = { ...stored, ...state, pending: null };
+    if (!kind) return idle(30 * 60_000);
+    state.cycle += 1;
+    state.pending = { ...pending, kind, until: Date.now() + 10 * 60_000 };
+    saveChatLearnState(state);
+    return res.json({ task_id: taskId, kind, label, messages, format: CHAT_LEARN_FORMAT, options: CHAT_AI_LESSON_OPTIONS });
   } catch (error) {
     console.error('[Chat agent] learn claim', error);
     return res.status(500).json({ error: 'Не удалось выдать задачу обучения.' });
@@ -3125,14 +3274,19 @@ app.post('/api/chat-agent/learn/submit', chatAgentLimiter, (req, res) => {
     const state = chatLearnState();
     const pending = state.pending;
     if (!pending || pending.id !== chatText(req.body?.task_id, 64)) return res.status(409).json({ error: 'Задача обучения уже неактуальна.' });
-    const items = req.body?.error === undefined ? parseLearnedItems(req.body?.items) : [];
+    const lesson = pending.kind === 'product' || pending.kind === 'web';
+    const items = req.body?.error === undefined ? (lesson ? parseLessonItems(req.body?.items) : parseLearnedItems(req.body?.items)) : [];
+    const source: ChatKnowledgeSource = ({ chats: 'auto_chats', skill: 'auto_skill', product: 'auto_product', web: 'auto_web' } as const)[pending.kind];
     let added = 0;
     for (const item of items) {
-      if (learnChatAnswer(item.question, cleanChatReply(item.answer), pending.kind === 'chats' ? 'auto_chats' : 'auto_skill')) added += 1;
+      if (learnChatAnswer(item.question, cleanChatReply(item.answer), source)) added += 1;
     }
-    // A failed task still counts, so a broken model cannot loop all day; the topic moves on either way.
+    // A failed task still counts, so a broken model cannot loop all day; the rotation moves on either way.
     if (pending.kind === 'chats') state.chats_after = pending.max_message_id;
-    else state.topic += 1;
+    else if (pending.kind === 'product') state.product_after = pending.product_id || state.product_after;
+    else if (pending.kind === 'web') state.web_index = pending.web_index ?? state.web_index + 1;
+    else { state.topic += 1; state.skill_today += 1; }
+    state.by_kind[pending.kind] = (state.by_kind[pending.kind] || 0) + 1;
     Object.assign(state, { done: state.done + 1, added: state.added + added, last_at: Date.now(), pending: null });
     saveChatLearnState(state);
     return res.json({ ok: true, added, done: state.done, of: CHAT_LEARN_TASKS_PER_DAY });
@@ -3265,7 +3419,11 @@ app.get('/api/admin/chat-settings', (_req, res) => {
     learning: (() => {
       const state = chatLearnState();
       const auto = db.prepare("SELECT COUNT(*) AS count FROM chat_knowledge WHERE source LIKE 'auto_%'").get() as { count: number };
-      return { last_at: state.last_at || null, done_today: state.done, of: CHAT_LEARN_TASKS_PER_DAY, added_today: state.added, total_auto: auto.count };
+      const byKind = db.prepare("SELECT source, COUNT(*) AS count FROM chat_knowledge WHERE source LIKE 'auto_%' GROUP BY source").all() as Array<{ source: string; count: number }>;
+      return {
+        last_at: state.last_at || null, done_today: state.done, of: CHAT_LEARN_TASKS_PER_DAY, added_today: state.added, total_auto: auto.count,
+        lessons_today: state.by_kind, learned_by_source: Object.fromEntries(byKind.map((row) => [row.source, row.count])),
+      };
     })(),
     server_url: (process.env.PUBLIC_BASE_URL || 'https://api.msavdo.shop').replace(/\/+$/, ''),
   });

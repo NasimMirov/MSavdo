@@ -9,6 +9,7 @@ import { calculateQuantityDiscountedPriceTjs } from '../utils/pricing';
 import { orderableVariants, resolveVariant } from '../utils/productVariants';
 import { useSwipeTrack } from '../hooks/useSwipeTrack';
 import { useModalA11y } from '../hooks/useModalA11y';
+import { pushHistoryEntry } from '../utils/historyLayers';
 import { ProductCard } from './ProductCard';
 import { OrderVariantSheet } from './OrderVariantSheet';
 import { categoryLabel } from '../utils/searchAssist';
@@ -250,11 +251,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   const openPhotoZoom = () => {
     if (!window.history.state?.msavdoPhotoZoom) {
       const currentState = window.history.state;
-      window.history.pushState(
-        { ...(typeof currentState === 'object' && currentState !== null ? currentState : {}), msavdoPhotoZoom: true },
-        '',
-        window.location.href,
-      );
+      pushHistoryEntry({ ...(typeof currentState === 'object' && currentState !== null ? currentState : {}), msavdoPhotoZoom: true });
     }
     setIsPhotoZoomed(true);
   };
@@ -355,7 +352,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   }, [product, isPhotoZoomed]);
 
   // Escape closes the photo zoom first; only a second Escape closes the product card.
-  useModalA11y(Boolean(product), onClose, { closeOnEscape: !isPhotoZoomed && !isOrderSheetOpen });
+  useModalA11y(Boolean(product), onClose, { closeOnEscape: !isPhotoZoomed && !isOrderSheetOpen, closeOnBack: false });
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (product) closeButtonRef.current?.focus({ preventScroll: true });

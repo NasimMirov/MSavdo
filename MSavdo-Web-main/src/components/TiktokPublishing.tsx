@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Copy, ExternalLink, Loader2, Music2, Pause, Play, Settings2, X } from 'lucide-react';
 import { apiFetch } from '../api';
+import { useBackButtonClose } from '../utils/historyLayers';
 
 export type TiktokPostStatus = 'queued' | 'rendering' | 'uploading' | 'processing' | 'published' | 'failed' | 'uncertain' | 'cancelled';
 export const TIKTOK_WORKING: TiktokPostStatus[] = ['queued', 'rendering', 'uploading', 'processing'];
@@ -317,6 +318,7 @@ export function TiktokPostDialog({ target, preview, nextSlot, onClose, onQueued 
     return () => { alive = false; };
   }, [target.product_id]);
 
+  useBackButtonClose(true, () => { if (!submitting) onClose(); });
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape' && !submitting) onClose(); };
     window.addEventListener('keydown', onKey);
